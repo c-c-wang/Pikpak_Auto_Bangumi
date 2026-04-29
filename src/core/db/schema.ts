@@ -91,3 +91,81 @@ export const danmakuCache = sqliteTable("danmaku_cache", {
   xmlFileId: text("xml_file_id"),
   downloadedAt: text("downloaded_at").notNull().$defaultFn(() => new Date().toISOString()),
 });
+
+// Jimaku Subtitle Delivery Tasks
+export const jimakuDeliveryTasks = sqliteTable("jimaku_delivery_tasks", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  subtitleName: text("subtitle_name").notNull(),
+  downloadUrl: text("download_url").notNull(),
+  targetVideoPath: text("target_video_path").notNull(),
+  sidecarPath: text("sidecar_path"),
+  cloudParentId: text("cloud_parent_id"),
+  cloudFileId: text("cloud_file_id"),
+  deliveryMode: text("delivery_mode", { enum: ["local", "cloud", "both"] }).notNull(),
+  status: text("status", { enum: ["pending", "delivered", "skipped", "error"] }).notNull().default("pending"),
+  errorMessage: text("error_message"),
+  createdAt: text("created_at").notNull().$defaultFn(() => new Date().toISOString()),
+  updatedAt: text("updated_at").notNull().$defaultFn(() => new Date().toISOString()),
+});
+
+export const jimakuSubjectSyncState = sqliteTable("jimaku_subject_sync_state", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  subjectId: integer("subject_id").notNull().unique(),
+  subjectTitle: text("subject_title").notNull(),
+  seasonNumber: integer("season_number").notNull(),
+  syncMode: text("sync_mode", { enum: ["read-only", "download", "delivery"] }).notNull(),
+  runStatus: text("run_status", {
+    enum: ["harvested", "downloaded", "delivered", "manual_confirmation", "timed_out", "failed", "skipped"],
+  }).notNull(),
+  entryId: integer("entry_id"),
+  entryTitle: text("entry_title"),
+  selectedSubtitleName: text("selected_subtitle_name"),
+  outputPath: text("output_path"),
+  requiresManualConfirmation: integer("requires_manual_confirmation", { mode: "boolean" }).notNull().default(false),
+  errorMessage: text("error_message"),
+  lastSyncedAt: text("last_synced_at").notNull().$defaultFn(() => new Date().toISOString()),
+  createdAt: text("created_at").notNull().$defaultFn(() => new Date().toISOString()),
+  updatedAt: text("updated_at").notNull().$defaultFn(() => new Date().toISOString()),
+});
+
+// Local Subtitle Validation Persistence
+export const subtitleProbeResults = sqliteTable("subtitle_probe_results", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  taskId: integer("task_id").references(() => pikpakTasks.id),
+  sourceTool: text("source_tool", { enum: ["ffprobe", "mediainfo"] }).notNull(),
+  filePath: text("file_path").notNull(),
+  success: integer("success", { mode: "boolean" }).notNull().default(false),
+  evidenceJson: text("evidence_json").notNull(),
+  rawOutput: text("raw_output").notNull().default(""),
+  createdAt: text("created_at").notNull().$defaultFn(() => new Date().toISOString()),
+});
+
+export const subtitleDecisionRecords = sqliteTable("subtitle_decision_records", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  probeResultId: integer("probe_result_id").notNull().references(() => subtitleProbeResults.id, { onDelete: "cascade" }),
+  decisionState: text("decision_state", { enum: ["pass", "fail", "uncertain"] }).notNull(),
+  confidence: integer("confidence_basis_points").notNull().default(0),
+  reasonsJson: text("reasons_json").notNull(),
+  createdAt: text("created_at").notNull().$defaultFn(() => new Date().toISOString()),
+});
+
+export const subtitleRemediationAttempts = sqliteTable("subtitle_remediation_attempts", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  decisionRecordId: integer("decision_record_id").notNull().references(() => subtitleDecisionRecords.id, { onDelete: "cascade" }),
+  mode: text("mode", { enum: ["dry-run", "manual-confirm", "full-auto"] }).notNull(),
+  status: text("status", {
+    enum: ["pending-review", "action-running", "action-complete", "aborted", "failed"],
+  }).notNull(),
+  reason: text("reason").notNull().default(""),
+  createdAt: text("created_at").notNull().$defaultFn(() => new Date().toISOString()),
+  updatedAt: text("updated_at").notNull().$defaultFn(() => new Date().toISOString()),
+});
+
+export const subtitleRemediationActionLogs = sqliteTable("subtitle_remediation_action_logs", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  attemptId: integer("attempt_id").notNull().references(() => subtitleRemediationAttempts.id, { onDelete: "cascade" }),
+  actionName: text("action_name").notNull(),
+  status: text("status", { enum: ["planned", "executed", "skipped", "failed"] }).notNull(),
+  reason: text("reason"),
+  createdAt: text("created_at").notNull().$defaultFn(() => new Date().toISOString()),
+});

@@ -1,0 +1,44 @@
+{
+  "pass": {
+    "tool": "ffprobe",
+    "success": true,
+    "tracks": [
+      {
+        "index": 2,
+        "languageTag": "chi",
+        "title": "简体中文字幕",
+        "codec": "ass",
+        "dispositionDefault": true
+      }
+    ],
+    "rawOutput": "{}"
+  },
+  "fail": {
+    "tool": "ffprobe",
+    "success": true,
+    "tracks": [
+      {
+        "index": 1,
+        "languageTag": "jpn",
+        "title": "Japanese",
+        "codec": "ass",
+        "dispositionDefault": true
+      }
+    ],
+    "rawOutput": "{}"
+  },
+  "uncertain": {
+    "tool": "ffprobe",
+    "success": true,
+    "tracks": [
+      {
+        "index": 1,
+        "languageTag": null,
+        "title": "Subtitle Track",
+        "codec": "ass",
+        "dispositionDefault": false
+      }
+    ],
+    "rawOutput": "{}"
+  }
+}

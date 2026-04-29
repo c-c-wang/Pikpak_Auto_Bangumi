@@ -35,3 +35,7 @@ export const getSubscriptions = () => {
 export const getRules = () => {
   return api.get('/rules');
 };
+
+export const getJimakuEntry = (entryId: number) => {
+  return api.get(`/jimaku/entry/${entryId}`);
+};

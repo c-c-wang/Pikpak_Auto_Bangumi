@@ -9,7 +9,7 @@ where bun >nul 2>&1
 if %ERRORLEVEL% NEQ 0 (
     echo [Info] Bun is not found. Attempting to install Bun automatically...
     powershell -NoProfile -Command "Invoke-RestMethod -Uri https://bun.sh/install.ps1 | Invoke-Expression"
-    
+
     :: Add the default Bun installation path to the current session's PATH
     if exist "%USERPROFILE%\.bun\bin\bun.exe" (
         set "PATH=%USERPROFILE%\.bun\bin;%PATH%"
@@ -19,7 +19,7 @@ if %ERRORLEVEL% NEQ 0 (
         pause
         exit /b 1
     )
-    
+
     where bun >nul 2>&1
     if !ERRORLEVEL! NEQ 0 (
         echo [Error] Failed to verify Bun installation.

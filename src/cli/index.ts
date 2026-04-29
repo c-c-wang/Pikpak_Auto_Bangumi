@@ -1,5 +1,6 @@
 import { createLogger } from "../core/logger.ts";
 import { initCore, startPipeline, stopPipeline } from "../core/pipeline.ts";
+import { runJimakuSyncCommand } from "./jimaku-sync-command.ts";
 import { runQbitRuleImportCommand } from "./qbit-rule-import-command.ts";
 
 const logger = createLogger("cli");
@@ -24,6 +25,24 @@ if (commandArgs[0] === "import-qbit-rss-rules") {
     process.exit(0);
   } catch (error) {
     logger.error("qBit RSS rule import command failed", { error: String(error) });
+    process.exit(1);
+  }
+}
+
+if (commandArgs[0] === "jimaku-sync" || commandArgs[0] === "jimaku-status") {
+  logger.info("Starting Jimaku sync command", {
+    subcommand: commandArgs[0],
+    argCount: Math.max(commandArgs.length - 1, 0),
+  });
+
+  try {
+    const extraArgs = commandArgs[0] === "jimaku-status"
+      ? [...commandArgs.slice(1), "--status-only"]
+      : commandArgs.slice(1);
+    await runJimakuSyncCommand(extraArgs);
+    process.exit(0);
+  } catch (error) {
+    logger.error("Jimaku sync command failed", { error: String(error) });
     process.exit(1);
   }
 }

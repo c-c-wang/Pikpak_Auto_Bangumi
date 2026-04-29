@@ -36,4 +36,33 @@ describe("Config API", () => {
     expect(isBangumiConfigured()).toBe(true);
     expect(data.bangumi.token).toBe("***");
   });
+
+  test("PATCH /api/config persists Jimaku settings", async () => {
+    const app = new Elysia().use(configRoutes);
+    const response = await app.handle(new Request("http://localhost/api/config/", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        jimaku: {
+          enabled: true,
+          preferredNameDisplay: "english",
+          defaultTableSort: "name",
+          defaultTableSortOrder: "desc",
+          uiLanguage: "ja",
+          allowedExtensions: ["ass"],
+          rateLimitPerMinute: 30,
+        },
+      }),
+    }));
+    const data = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(data.jimaku.enabled).toBe(true);
+    expect(data.jimaku.preferredNameDisplay).toBe("english");
+    expect(data.jimaku.defaultTableSort).toBe("name");
+    expect(data.jimaku.defaultTableSortOrder).toBe("desc");
+    expect(data.jimaku.uiLanguage).toBe("ja");
+    expect(data.jimaku.allowedExtensions).toEqual(["ass"]);
+    expect(data.jimaku.rateLimitPerMinute).toBe(30);
+  });
 });

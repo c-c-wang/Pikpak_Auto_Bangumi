@@ -13,6 +13,7 @@ const config = ref({
   rss: { defaultPollIntervalMs: 300000, requestTimeoutMs: 30000, maxConsecutiveFailures: 10 },
   rename: { enabled: true, method: 'advance', template: '{title} S{season}E{episode}.{ext}', folderPattern: '{title} ({year})/Season {season}', maxRetries: 3, retryBaseDelayMs: 1000 },
   dandanplay: { enabled: false, appId: '', appSecret: '', chConvert: 1 },
+  jimaku: { enabled: false, preferredNameDisplay: 'japanese', defaultTableSort: 'date', defaultTableSortOrder: 'asc', uiLanguage: 'en', allowedExtensions: ['ass', 'srt'], requestTimeoutMs: 15000, rateLimitPerMinute: 20, maxRetries: 3, maxPages: 5 },
   tmdb: { apiKey: '', language: 'zh-CN' },
   bangumi: { token: '' }
 });
@@ -35,6 +36,29 @@ const tmdbLangOptions = [
   { label: 'zh-TW', value: 'zh-TW' },
   { label: 'en-US', value: 'en-US' },
   { label: 'ja-JP', value: 'ja-JP' }
+];
+
+const jimakuNameOptions = [
+  { label: 'Japanese', value: 'japanese' },
+  { label: 'English', value: 'english' },
+  { label: 'Romaji', value: 'romaji' }
+];
+
+const jimakuSortOptions = [
+  { label: 'Date', value: 'date' },
+  { label: 'Name', value: 'name' },
+  { label: 'Size', value: 'size' }
+];
+
+const jimakuSortOrderOptions = [
+  { label: 'Ascending', value: 'asc' },
+  { label: 'Descending', value: 'desc' }
+];
+
+const jimakuUiLanguageOptions = [
+  { label: 'English', value: 'en' },
+  { label: 'Japanese', value: 'ja' },
+  { label: '中文', value: 'zh-CN' }
 ];
 
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -191,6 +215,34 @@ watch(
               <label class="block text-sm font-medium text-zinc-400 mb-1">Bangumi.tv Token</label>
               <n-input v-model:value="config.bangumi.token" type="password" show-password-on="click" />
               <p class="text-xs text-zinc-500 mt-1">用于同步你的追番记录和进度</p>
+            </div>
+          </div>
+        </n-card>
+
+        <n-card title="🈶 Jimaku 字幕设置" class="shadow-sm rounded-xl" v-if="config.jimaku">
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div class="md:col-span-2 flex items-center justify-between rounded-lg bg-zinc-900 p-3">
+              <div>
+                <div class="text-sm font-medium">启用 Jimaku 集成</div>
+                <div class="text-xs text-zinc-500">启用后可浏览 Jimaku 条目并使用默认排序偏好</div>
+              </div>
+              <n-switch v-model:value="config.jimaku.enabled" />
+            </div>
+            <div>
+              <label class="block text-sm font-medium text-zinc-400 mb-1">Preferred Name Display</label>
+              <n-select v-model:value="config.jimaku.preferredNameDisplay" :options="jimakuNameOptions" />
+            </div>
+            <div>
+              <label class="block text-sm font-medium text-zinc-400 mb-1">UI Language</label>
+              <n-select v-model:value="config.jimaku.uiLanguage" :options="jimakuUiLanguageOptions" />
+            </div>
+            <div>
+              <label class="block text-sm font-medium text-zinc-400 mb-1">Default Table Sort</label>
+              <n-select v-model:value="config.jimaku.defaultTableSort" :options="jimakuSortOptions" />
+            </div>
+            <div>
+              <label class="block text-sm font-medium text-zinc-400 mb-1">Default Table Sort Order</label>
+              <n-select v-model:value="config.jimaku.defaultTableSortOrder" :options="jimakuSortOrderOptions" />
             </div>
           </div>
         </n-card>

@@ -101,7 +101,9 @@ export function updateConfig(partial: Partial<AppConfig>): AppConfig {
     pikpak: { ...current.pikpak, ...(partial.pikpak ?? {}) },
     rss: { ...current.rss, ...(partial.rss ?? {}) },
     rename: { ...current.rename, ...(partial.rename ?? {}) },
+    subtitleValidation: { ...current.subtitleValidation, ...(partial.subtitleValidation ?? {}) },
     dandanplay: { ...current.dandanplay, ...(partial.dandanplay ?? {}) },
+    jimaku: { ...current.jimaku, ...(partial.jimaku ?? {}) },
     tmdb: { ...current.tmdb, ...(partial.tmdb ?? {}) },
     bangumi: { ...current.bangumi, ...(partial.bangumi ?? {}) },
   };

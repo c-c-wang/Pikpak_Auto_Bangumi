@@ -12,6 +12,11 @@ const routes = [
     path: '/settings',
     name: 'settings',
     component: () => import('../components/SettingsPage.vue')
+  },
+  {
+    path: '/jimaku',
+    name: 'jimaku',
+    component: () => import('../components/JimakuBrowser.vue')
   }
 ]
 

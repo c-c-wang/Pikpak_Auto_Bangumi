@@ -8,6 +8,8 @@
     "dev": "bun run --watch src/server/main.ts",
     "dev:frontend": "cd frontend && bun run dev",
     "build:frontend": "cd frontend && bun run build",
+    "jimaku:status": "bun run src/index.ts --mode cli jimaku-status",
+    "jimaku:sync": "bun run src/index.ts --mode cli jimaku-sync",
     "start": "bun run src/server/main.ts",
     "start:cli": "bun run src/index.ts --mode cli",
     "start:server": "bun run src/server/main.ts",

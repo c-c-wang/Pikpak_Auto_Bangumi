@@ -9,6 +9,7 @@ import { rulesRoutes } from "./routes/rules.ts";
 import { configRoutes } from "./routes/config.ts";
 import { tasksRoutes } from "./routes/tasks.ts";
 import { danmakuRoutes } from "./routes/danmaku.ts";
+import { jimakuRoutes } from "./routes/jimaku.ts";
 import { mikanRoutes } from "./routes/mikan.ts";
 import { subscriptionsRoutes } from "./routes/subscriptions.ts";
 import { jwtAuth } from "./middleware/auth.ts";
@@ -39,6 +40,7 @@ const app = new Elysia()
   .use(configRoutes)
   .use(tasksRoutes)
   .use(danmakuRoutes)
+  .use(jimakuRoutes)
   .use(subscriptionsRoutes)
   .get("/api/health", () => ({ status: "ok", timestamp: new Date().toISOString() }))
   .listen(config.general.port);

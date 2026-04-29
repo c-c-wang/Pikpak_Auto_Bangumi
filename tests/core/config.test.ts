@@ -25,6 +25,17 @@ describe("config schema", () => {
     expect(config.rss.defaultPollIntervalMs).toBe(300000);
     expect(config.rename.template).toBe("{title} S{season}E{episode}.{ext}");
     expect(config.bangumi.token).toBe("");
+    expect(config.jimaku.enabled).toBe(false);
+    expect(config.jimaku.preferredNameDisplay).toBe("japanese");
+    expect(config.jimaku.defaultTableSort).toBe("date");
+    expect(config.jimaku.defaultTableSortOrder).toBe("asc");
+    expect(config.jimaku.uiLanguage).toBe("en");
+    expect(config.jimaku.maxSubjectsPerRun).toBe(10);
+    expect(config.jimaku.subjectIntervalSeconds).toBe(30);
+    expect(config.jimaku.subjectTimeoutSeconds).toBe(30);
+    expect(config.subtitleValidation.enabled).toBe(false);
+    expect(config.subtitleValidation.minConfidence).toBe(0.8);
+    expect(config.subtitleValidation.remediationMode).toBe("dry-run");
   });
 
   test("rejects invalid values", () => {
@@ -34,6 +45,34 @@ describe("config schema", () => {
 
   test("rejects negative poll interval", () => {
     const result = AppConfigSchema.safeParse({ rss: { defaultPollIntervalMs: -100 } });
+    expect(result.success).toBe(false);
+  });
+
+  test("rejects unsafe Jimaku connector settings", () => {
+    const result = AppConfigSchema.safeParse({
+      jimaku: {
+        requestTimeoutMs: 500,
+        rateLimitPerMinute: 500,
+        maxRetries: 20,
+        maxSubjectsPerRun: 100,
+        subjectIntervalSeconds: 0,
+        subjectTimeoutSeconds: 500,
+      },
+    });
+
+    expect(result.success).toBe(false);
+  });
+
+  test("rejects unsafe subtitle validation policy values", () => {
+    const result = AppConfigSchema.safeParse({
+      subtitleValidation: {
+        minConfidence: 1.5,
+        acceptedLanguageTags: [],
+        remediationMode: "full-auto",
+        maxFallbackAttempts: 0,
+      },
+    });
+
     expect(result.success).toBe(false);
   });
 });
@@ -119,6 +158,52 @@ describe("updateConfig", () => {
 
     expect(updated.bangumi.token).toBe("bangumi-token");
     expect(updated.general.port).toBe(7810);
+  });
+
+  test("merges nested Jimaku config", () => {
+    loadConfig(TEST_CONFIG_PATH);
+    const updated = updateConfig({
+      jimaku: {
+        enabled: true,
+        preferredNameDisplay: "english",
+        defaultTableSort: "size",
+        defaultTableSortOrder: "desc",
+        uiLanguage: "ja",
+        allowedExtensions: ["ass", "srt"],
+        maxSubjectsPerRun: 5,
+        subjectIntervalSeconds: 45,
+        subjectTimeoutSeconds: 60,
+      },
+    });
+
+    expect(updated.jimaku.enabled).toBe(true);
+    expect(updated.jimaku.preferredNameDisplay).toBe("english");
+    expect(updated.jimaku.defaultTableSort).toBe("size");
+    expect(updated.jimaku.defaultTableSortOrder).toBe("desc");
+    expect(updated.jimaku.uiLanguage).toBe("ja");
+    expect(updated.jimaku.allowedExtensions).toEqual(["ass", "srt"]);
+    expect(updated.jimaku.maxSubjectsPerRun).toBe(5);
+    expect(updated.jimaku.subjectIntervalSeconds).toBe(45);
+    expect(updated.jimaku.subjectTimeoutSeconds).toBe(60);
+  });
+
+  test("merges subtitle validation config safely", () => {
+    loadConfig(TEST_CONFIG_PATH);
+    const updated = updateConfig({
+      subtitleValidation: {
+        enabled: true,
+        minConfidence: 0.9,
+        remediationMode: "manual-confirm",
+        deleteCloudEnabled: true,
+        maxFallbackAttempts: 4,
+      },
+    });
+
+    expect(updated.subtitleValidation.enabled).toBe(true);
+    expect(updated.subtitleValidation.minConfidence).toBe(0.9);
+    expect(updated.subtitleValidation.remediationMode).toBe("manual-confirm");
+    expect(updated.subtitleValidation.deleteCloudEnabled).toBe(true);
+    expect(updated.subtitleValidation.maxFallbackAttempts).toBe(4);
   });
 });
 

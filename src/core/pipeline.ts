@@ -15,6 +15,8 @@ import { setNewItemHandler, startScheduler, stopScheduler } from "./rss/schedule
 import { backfillDanmakuForRenamedTasks, downloadDanmaku } from "./danmaku/service.ts";
 import { searchAnime, initTmdb } from "./tmdb/index.ts";
 import { resolveCanonicalEpisode } from "./season-resolution/resolver.ts";
+import { setSubtitleProbeHandler } from "./subtitle-validation/probe-hook.ts";
+import { validateSubtitleWithRemediation } from "./subtitle-validation/orchestrator.ts";
 import type { PikPakClient } from "./pikpak/client.ts";
 
 const logger = createLogger("pipeline");
@@ -97,6 +99,15 @@ export async function initCore(configPath?: string): Promise<boolean> {
   }
 
   initBangumi(config.bangumi.token);
+
+  // Initialize subtitle probe handler for Jimaku delivery post-processing
+  setSubtitleProbeHandler(async (request) => {
+    logger.info("Subtitle probe triggered from Jimaku delivery", {
+      filePath: request.filePath,
+      taskId: request.taskId,
+    });
+    await validateSubtitleWithRemediation(request);
+  });
 
   return authenticated;
 }

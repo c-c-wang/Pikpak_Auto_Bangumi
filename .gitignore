@@ -25,6 +25,8 @@ config.json
 
 # Exploratory test scripts with hardcoded credentials
 tests/test_bangumi_*.ts
+temp/
+ToDo.md
 
 # IDE
 .vscode/

@@ -5,6 +5,7 @@ import { getDb } from "../db/connection.ts";
 import { jimakuDeliveryTasks } from "../db/schema.ts";
 import { createLogger } from "../logger.ts";
 import { emitNotification } from "../notification/center.ts";
+import { triggerSubtitleProbe } from "../subtitle-validation/probe-hook.ts";
 import type { PikPakClient } from "../pikpak/client.ts";
 
 const logger = createLogger("jimaku-delivery");
@@ -197,6 +198,17 @@ export async function deliverJimakuSubtitle(
       deliveryMode: request.deliveryMode,
       wroteLocal,
     });
+
+    // Trigger subtitle validation on local delivery completion
+    if (wroteLocal) {
+      triggerSubtitleProbe({
+        taskId: task.id,
+        filePath: sidecarPath,
+        subscriptionId: undefined,
+        episodeTitle: request.subtitleName,
+      });
+    }
+
     emitNotification({
       type: "jimaku_delivery_success",
       level: "info",

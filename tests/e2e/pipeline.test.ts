@@ -68,7 +68,7 @@ afterEach(() => {
 });
 
 describe("E2E: RSS -> Parse -> Filter -> Task -> Rename", () => {
-  test("full pipeline: store items, filter, create task, rename", () => {
+  test("full pipeline: store items, filter, create task, rename", async () => {
     // 1. Create RSS source
     const source = createSource({ name: "Mikan Test", url: "https://mikanani.me/RSS/test" });
     expect(source.id).toBeGreaterThan(0);
@@ -147,7 +147,7 @@ describe("E2E: RSS -> Parse -> Filter -> Task -> Rename", () => {
     });
 
     // 8. Build rename target
-    const renameInfo = buildRenamedName(frierenItem.title);
+    const renameInfo = await buildRenamedName(frierenItem.title);
     expect(renameInfo).not.toBeNull();
     expect(renameInfo!.name).toContain("E05");
     expect(renameInfo!.name).toContain("S01");

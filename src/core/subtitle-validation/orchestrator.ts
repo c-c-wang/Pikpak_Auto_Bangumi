@@ -17,6 +17,7 @@ import {
   remediationEnqueueFallback,
   type RemediationActionContext,
 } from "./remediation-actions.ts";
+import { recordFallbackChain, getFallbackChain, recordFallbackAttempt } from "./fallback-store.ts";
 
 const logger = createLogger("subtitle-orchestrator");
 
@@ -25,6 +26,7 @@ export interface SubtitleValidationRequest {
   filePath: string;
   subscriptionId?: number;
   sourceId?: number;
+  fallbackCandidates?: number[];
   episodeTitle?: string;
   groupName?: string;
 }
@@ -120,11 +122,83 @@ export async function validateSubtitleWithRemediation(
     fallbackCooldownMinutes: policy.fallbackCooldownMinutes,
   };
 
+  // Initialize or fetch fallback chain
+  let fallbackChain = getFallbackChain(decisionRecordId);
+  const fallbackCandidates = request.fallbackCandidates ?? [];
+
+  if (!fallbackChain && fallbackCandidates.length > 0) {
+    fallbackChain = recordFallbackChain(decisionRecordId, request.sourceId ?? null, fallbackCandidates);
+    logger.info("Fallback chain created", {
+      decisionRecordId,
+      candidateCount: fallbackCandidates.length,
+    });
+  }
+
+  // Check if chain is exhausted or cooling down
+  if (fallbackChain) {
+    if (fallbackChain.exhaustedAt) {
+      logger.info("Fallback chain already exhausted", { decisionRecordId });
+      return {
+        taskId: request.taskId,
+        filePath: request.filePath,
+        probeResultId,
+        decisionRecordId,
+        decisionState: decision.state,
+        confidence: decision.confidence,
+        shouldEnqueueFallback: false,
+      };
+    }
+
+    // Check cooldown
+    if (fallbackChain.lastAttemptedAt) {
+      const now = new Date();
+      const lastAttempt = new Date(fallbackChain.lastAttemptedAt).getTime();
+      const elapsedMs = now.getTime() - lastAttempt;
+      const cooldownMs = policy.fallbackCooldownMinutes * 60_000;
+
+      if (elapsedMs < cooldownMs) {
+        logger.info("Fallback cooldown active", {
+          decisionRecordId,
+          nextRetryAt: new Date(lastAttempt + cooldownMs).toISOString(),
+        });
+        return {
+          taskId: request.taskId,
+          filePath: request.filePath,
+          probeResultId,
+          decisionRecordId,
+          decisionState: decision.state,
+          confidence: decision.confidence,
+          shouldEnqueueFallback: false,
+        };
+      }
+    }
+
+    // Check if max attempts reached
+    if (fallbackChain.attemptCount >= policy.maxFallbackAttempts) {
+      logger.info("Fallback attempts exhausted", {
+        decisionRecordId,
+        attempts: fallbackChain.attemptCount,
+        maxAttempts: policy.maxFallbackAttempts,
+      });
+      recordFallbackAttempt(decisionRecordId, fallbackChain.attemptCount, true);
+      return {
+        taskId: request.taskId,
+        filePath: request.filePath,
+        probeResultId,
+        decisionRecordId,
+        decisionState: decision.state,
+        confidence: decision.confidence,
+        shouldEnqueueFallback: false,
+      };
+    }
+  }
+
   const targetContext: RemediationTargetContext = {
     localFilePath: request.filePath,
     subscriptionId: request.subscriptionId,
-    fallbackCandidates: [], // Placeholder: populate from config or database
-    fallbackAttemptCount: 0,
+    fallbackCandidates,
+    fallbackAttemptCount: fallbackChain?.attemptCount ?? 0,
+    lastFallbackAttemptAt: fallbackChain?.lastAttemptedAt ?? null,
   };
 
   const dependencies: RemediationExecutionDependencies = {
@@ -172,6 +246,18 @@ export async function validateSubtitleWithRemediation(
     status: remediation.status,
     actions: remediation.actions.map((a) => a.name),
   });
+
+  // Update fallback attempt tracking
+  if (fallbackChain && remediation.status === "action-complete") {
+    const nextAttemptCount = fallbackChain.attemptCount + 1;
+    const isExhausted = nextAttemptCount >= policy.maxFallbackAttempts;
+    recordFallbackAttempt(decisionRecordId, nextAttemptCount, isExhausted);
+    logger.info("Fallback attempt recorded", {
+      decisionRecordId,
+      attemptCount: nextAttemptCount,
+      exhausted: isExhausted,
+    });
+  }
 
   // Emit remediation completion notification
   emitNotification({

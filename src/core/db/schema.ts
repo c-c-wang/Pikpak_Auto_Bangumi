@@ -169,3 +169,15 @@ export const subtitleRemediationActionLogs = sqliteTable("subtitle_remediation_a
   reason: text("reason"),
   createdAt: text("created_at").notNull().$defaultFn(() => new Date().toISOString()),
 });
+
+export const subtitleFallbackChains = sqliteTable("subtitle_fallback_chains", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  decisionRecordId: integer("decision_record_id").notNull().unique().references(() => subtitleDecisionRecords.id, { onDelete: "cascade" }),
+  sourceId: integer("source_id").references(() => rssSources.id),
+  fallbackCandidates: text("fallback_candidates").notNull().default("[]"), // JSON array
+  attemptCount: integer("attempt_count").notNull().default(0),
+  lastAttemptedAt: text("last_attempted_at"),
+  exhaustedAt: text("exhausted_at"),
+  createdAt: text("created_at").notNull().$defaultFn(() => new Date().toISOString()),
+  updatedAt: text("updated_at").notNull().$defaultFn(() => new Date().toISOString()),
+});

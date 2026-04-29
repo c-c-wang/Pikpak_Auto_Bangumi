@@ -2,9 +2,21 @@ import { createLogger } from "../logger.ts";
 import { getConfig } from "../config/config.ts";
 import { emitNotification } from "../notification/center.ts";
 import { recordSubtitleProbeResult, recordSubtitleDecision, recordRemediationAttempt, recordRemediationActionLogs } from "./store.ts";
-import { probeSubtitleTracks, type SubtitleProbeResult } from "./probe-adapter.ts";
-import { decideSubtitleValidation, type SubtitleDecisionResult } from "./decision-engine.ts";
-import { runRemediationWorkflow, type RemediationPolicy, type RemediationWorkflowResult } from "./remediation-workflow.ts";
+import { probeSubtitleTracks } from "./probe-adapter.ts";
+import { decideSubtitleValidation } from "./decision-engine.ts";
+import {
+  runRemediationWorkflow,
+  type RemediationPolicy,
+  type RemediationTargetContext,
+  type RemediationExecutionDependencies,
+} from "./remediation-workflow.ts";
+import {
+  remediationDeleteLocal,
+  remediationDeleteCloud,
+  remediationUnsubscribeCurrentGroup,
+  remediationEnqueueFallback,
+  type RemediationActionContext,
+} from "./remediation-actions.ts";
 
 const logger = createLogger("subtitle-orchestrator");
 
@@ -12,6 +24,7 @@ export interface SubtitleValidationRequest {
   taskId: number | null;
   filePath: string;
   subscriptionId?: number;
+  sourceId?: number;
   episodeTitle?: string;
   groupName?: string;
 }
@@ -28,48 +41,8 @@ export interface SubtitleValidationResult {
   shouldEnqueueFallback: boolean;
 }
 
-async function executeRemediationAction(
-  actionName: "delete-local" | "delete-cloud" | "unsubscribe-current-group" | "enqueue-fallback-group",
-  context: { filePath: string; subscriptionId?: number; taskId?: number }
-): Promise<boolean> {
-  try {
-    switch (actionName) {
-      case "delete-local": {
-        const { existsSync, rmSync } = await import("fs");
-        if (existsSync(context.filePath)) {
-          rmSync(context.filePath, { force: true });
-          logger.info("Local file deleted", { filePath: context.filePath });
-          return true;
-        }
-        return true;
-      }
-
-      case "delete-cloud": {
-        logger.info("Cloud delete action placeholder (not yet implemented)", { subscriptionId: context.subscriptionId });
-        return true;
-      }
-
-      case "unsubscribe-current-group": {
-        logger.info("Unsubscribe action placeholder (not yet implemented)", { subscriptionId: context.subscriptionId });
-        return true;
-      }
-
-      case "enqueue-fallback-group": {
-        logger.info("Enqueue fallback action placeholder (not yet implemented)", { subscriptionId: context.subscriptionId });
-        return true;
-      }
-
-      default:
-        return false;
-    }
-  } catch (error) {
-    logger.error("Remediation action failed", { actionName, error: String(error), context });
-    return false;
-  }
-}
-
 export async function validateSubtitleWithRemediation(
-  request: SubtitleValidationRequest
+  request: SubtitleValidationRequest,
 ): Promise<SubtitleValidationResult> {
   const config = getConfig();
   const policy = config.subtitleValidation;
@@ -143,21 +116,48 @@ export async function validateSubtitleWithRemediation(
   const remediationPolicy: RemediationPolicy = {
     mode: policy.remediationMode,
     deleteCloudEnabled: policy.deleteCloudEnabled,
+    maxFallbackAttempts: policy.maxFallbackAttempts,
+    fallbackCooldownMinutes: policy.fallbackCooldownMinutes,
   };
 
-  const remediation = await runRemediationWorkflow(decision, remediationPolicy, {
+  const targetContext: RemediationTargetContext = {
+    localFilePath: request.filePath,
+    subscriptionId: request.subscriptionId,
+    fallbackCandidates: [], // Placeholder: populate from config or database
+    fallbackAttemptCount: 0,
+  };
+
+  const dependencies: RemediationExecutionDependencies = {
     manualApproval: async () => {
       logger.info("Manual approval required for remediation", { filePath: request.filePath });
-      return false; // Placeholder: in real impl, prompt user
+      return false;
     },
-    executeAction: async (actionName) => {
-      return executeRemediationAction(actionName, {
+    deleteCloudFile: async (cloudFileId: string) => {
+      const actionContext: RemediationActionContext = {
         filePath: request.filePath,
-        subscriptionId: request.subscriptionId,
-        taskId: request.taskId,
-      });
+        taskId: request.taskId ?? undefined,
+      };
+      return remediationDeleteCloud(actionContext);
     },
-  });
+    unsubscribeCurrentGroup: async (subscriptionId: number) => {
+      const actionContext: RemediationActionContext = {
+        filePath: request.filePath,
+        subscriptionId,
+        sourceId: request.sourceId,
+      };
+      return remediationUnsubscribeCurrentGroup(actionContext);
+    },
+    enqueueFallbackGroup: async (subscriptionId: number, fallbackSourceId: number) => {
+      const actionContext: RemediationActionContext = {
+        filePath: request.filePath,
+        subscriptionId,
+        sourceId: request.sourceId,
+      };
+      return remediationEnqueueFallback(actionContext, fallbackSourceId);
+    },
+  };
+
+  const remediation = await runRemediationWorkflow(decision, remediationPolicy, targetContext, dependencies);
 
   const remediationAttemptId = recordRemediationAttempt({
     decisionRecordId,

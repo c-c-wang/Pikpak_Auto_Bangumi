@@ -1,6 +1,8 @@
 import { rawParser } from "../parser/raw-parser.ts";
 import type { Episode } from "../parser/types.ts";
 import type { PikPakFile } from "../pikpak/types.ts";
+import { existsSync, readdirSync, statSync } from "fs";
+import { join } from "path";
 
 export interface EpisodeIdentity {
   normalizedTitle: string;
@@ -66,6 +68,17 @@ function isVideoFile(file: PikPakFile): boolean {
   return false;
 }
 
+function isVideoFileName(fileName: string): boolean {
+  const lowerName = fileName.toLowerCase();
+  for (const extension of VIDEO_EXTENSIONS) {
+    if (lowerName.endsWith(extension)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 export function findMatchingVideoFile(
   files: PikPakFile[],
   identity: EpisodeIdentity,
@@ -94,6 +107,73 @@ export function findMatchingVideoFile(
       parsedIdentity.episodeNumber === identity.episodeNumber
     ) {
       return file;
+    }
+  }
+
+  return null;
+}
+
+export function findMatchingLocalVideoFile(
+  roots: string[],
+  identity: EpisodeIdentity,
+  exactName?: string | null,
+): { path: string; fileName: string } | null {
+  if (roots.length === 0) {
+    return null;
+  }
+
+  const queue: string[] = [];
+  for (const root of roots) {
+    if (existsSync(root)) {
+      queue.push(root);
+    }
+  }
+
+  while (queue.length > 0) {
+    const currentDir = queue.shift()!;
+    let names: string[] = [];
+
+    try {
+      names = readdirSync(currentDir);
+    } catch {
+      continue;
+    }
+
+    for (const name of names) {
+      const fullPath = join(currentDir, name);
+      let isDirectory = false;
+
+      try {
+        isDirectory = statSync(fullPath).isDirectory();
+      } catch {
+        continue;
+      }
+
+      if (isDirectory) {
+        queue.push(fullPath);
+        continue;
+      }
+
+      if (!isVideoFileName(name)) {
+        continue;
+      }
+
+      if (exactName && name === exactName) {
+        return { path: fullPath, fileName: name };
+      }
+
+      const parsedIdentity = buildEpisodeIdentityFromFileName(name);
+      if (!parsedIdentity) {
+        continue;
+      }
+
+      if (
+        parsedIdentity.normalizedTitle === identity.normalizedTitle
+        && parsedIdentity.seasonNumber === identity.seasonNumber
+        && parsedIdentity.episodeNumber === identity.episodeNumber
+      ) {
+        return { path: fullPath, fileName: name };
+      }
     }
   }
 

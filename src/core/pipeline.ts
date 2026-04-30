@@ -2,7 +2,7 @@ import { getSubject, initBangumi } from "./bangumi/index.ts";
 import { loadConfig, getConfig, resolveConfigPath } from "./config/config.ts";
 import { getDb } from "./db/connection.ts";
 import { applyFilters } from "./filter/filter-engine.ts";
-import { buildEpisodeDeliveryKey, buildEpisodeIdentity, findMatchingVideoFile } from "./episode-state/matching.ts";
+import { buildEpisodeDeliveryKey, buildEpisodeIdentity, findMatchingLocalVideoFile, findMatchingVideoFile } from "./episode-state/matching.ts";
 import { getEpisodeDeliveryState, markEpisodeDelivered, markEpisodeMissing } from "./episode-state/store.ts";
 import { createLogger, setGlobalLogLevel } from "./logger.ts";
 import { rawParser } from "./parser/raw-parser.ts";
@@ -272,6 +272,26 @@ async function checkEpisodeCloudState(
   return { skipSubmission: true, matchedFileName: matchedFile.name };
 }
 
+function checkEpisodeLocalState(
+  plan: EpisodePreflightPlan,
+  localLibraryRoots: string[],
+): { skipSubmission: boolean; matchedPath?: string; matchedFileName?: string } {
+  if (!plan.deliveryKey || localLibraryRoots.length === 0) {
+    return { skipSubmission: false };
+  }
+
+  const matched = findMatchingLocalVideoFile(localLibraryRoots, plan.deliveryKey, plan.expectedVideoName);
+  if (!matched) {
+    return { skipSubmission: false };
+  }
+
+  return {
+    skipSubmission: true,
+    matchedPath: matched.path,
+    matchedFileName: matched.fileName,
+  };
+}
+
 async function processStoredItems(
   client: PikPakClient,
   items: StoredRssItem[],
@@ -333,6 +353,7 @@ async function processStoredItems(
   }
 
   let baseId: string | null = null;
+  const localLibraryRoots = config.general.localLibraryRoots;
 
   for (const item of items) {
     const replayState = getReplayState(item.id);
@@ -358,6 +379,16 @@ async function processStoredItems(
       }
 
       const plan = await buildEpisodePreflightPlan(client, item, baseId);
+
+      const localCheck = checkEpisodeLocalState(plan, localLibraryRoots);
+      if (localCheck.skipSubmission) {
+        updateReplayState(item.id, "duplicate", {
+          decisionReason: `Episode already exists in local library: ${localCheck.matchedPath ?? localCheck.matchedFileName ?? "matched local file"}`,
+        });
+        summary.duplicates += 1;
+        continue;
+      }
+
       const cloudCheck = await checkEpisodeCloudState(client, plan);
       if (cloudCheck.skipSubmission) {
         updateReplayState(item.id, "duplicate", {

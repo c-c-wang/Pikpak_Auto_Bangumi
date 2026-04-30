@@ -10,8 +10,11 @@ const commandArgs: string[] = [];
 
 for (let index = 0; index < rawArgs.length; index += 1) {
   if (rawArgs[index] === "--mode") {
-    index += 1;
-    continue;
+    const value = rawArgs[index + 1];
+    if (value === "cli" || value === "server") {
+      index += 1;
+      continue;
+    }
   }
 
   commandArgs.push(rawArgs[index]!);

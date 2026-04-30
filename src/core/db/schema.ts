@@ -181,3 +181,57 @@ export const subtitleFallbackChains = sqliteTable("subtitle_fallback_chains", {
   createdAt: text("created_at").notNull().$defaultFn(() => new Date().toISOString()),
   updatedAt: text("updated_at").notNull().$defaultFn(() => new Date().toISOString()),
 });
+
+export const jimakuSubtitleCandidates = sqliteTable("jimaku_subtitle_candidates", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  subjectId: integer("subject_id").notNull(),
+  subjectTitle: text("subject_title").notNull(),
+  seasonNumber: integer("season_number").notNull(),
+  entryId: integer("entry_id"),
+  entryTitle: text("entry_title"),
+  candidateKey: text("candidate_key").notNull().unique(),
+  sourceEntryId: integer("source_entry_id"),
+  subtitleName: text("subtitle_name").notNull(),
+  downloadUrl: text("download_url").notNull(),
+  sourceSizeBytes: integer("source_size_bytes"),
+  uploadedAt: text("uploaded_at"),
+  matchStatus: text("match_status", { enum: ["pending", "matched", "low_confidence", "manual_review"] }).notNull().default("pending"),
+  matchConfidence: integer("match_confidence_basis_points").notNull().default(0),
+  matchedEpisodeNumber: integer("matched_episode_number"),
+  matchReason: text("match_reason"),
+  firstSeenAt: text("first_seen_at").notNull().$defaultFn(() => new Date().toISOString()),
+  lastSeenAt: text("last_seen_at").notNull().$defaultFn(() => new Date().toISOString()),
+  createdAt: text("created_at").notNull().$defaultFn(() => new Date().toISOString()),
+  updatedAt: text("updated_at").notNull().$defaultFn(() => new Date().toISOString()),
+});
+
+export const jimakuSubtitleDecisionRecords = sqliteTable("jimaku_subtitle_decision_records", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  candidateId: integer("candidate_id").notNull().references(() => jimakuSubtitleCandidates.id, { onDelete: "cascade" }),
+  decisionState: text("decision_state", { enum: ["pending", "keep", "delete", "manual_review"] }).notNull().default("pending"),
+  languageTag: text("language_tag", { enum: ["chinese", "english", "japanese", "mixed", "unknown"] }).notNull().default("unknown"),
+  languageEvidenceJson: text("language_evidence_json").notNull().default("[]"),
+  deleteReason: text("delete_reason"),
+  decidedAt: text("decided_at"),
+  createdAt: text("created_at").notNull().$defaultFn(() => new Date().toISOString()),
+  updatedAt: text("updated_at").notNull().$defaultFn(() => new Date().toISOString()),
+});
+
+export const jimakuSubtitleLifecycleState = sqliteTable("jimaku_subtitle_lifecycle_state", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  candidateId: integer("candidate_id").notNull().unique().references(() => jimakuSubtitleCandidates.id, { onDelete: "cascade" }),
+  currentStatus: text("current_status", { enum: ["discovered", "downloaded", "language_checked", "deleted", "renamed"] }).notNull().default("discovered"),
+  localFilePath: text("local_file_path"),
+  localFileSizeBytes: integer("local_file_size_bytes"),
+  finalFileName: text("final_file_name"),
+  finalFilePath: text("final_file_path"),
+  lastActionName: text("last_action_name", { enum: ["discover", "download", "classify", "delete", "rename", "skip"] }).notNull().default("discover"),
+  lastActionReason: text("last_action_reason"),
+  downloadedAt: text("downloaded_at"),
+  languageCheckedAt: text("language_checked_at"),
+  deletedAt: text("deleted_at"),
+  renamedAt: text("renamed_at"),
+  lastActionAt: text("last_action_at"),
+  createdAt: text("created_at").notNull().$defaultFn(() => new Date().toISOString()),
+  updatedAt: text("updated_at").notNull().$defaultFn(() => new Date().toISOString()),
+});

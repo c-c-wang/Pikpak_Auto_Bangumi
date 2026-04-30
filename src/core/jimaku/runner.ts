@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "fs";
+import { mkdirSync, statSync, writeFileSync } from "fs";
 import { basename, join, resolve } from "path";
 import { createLogger } from "../logger.ts";
 import { getConfig, resolveConfigPath } from "../config/config.ts";
@@ -16,8 +16,21 @@ import {
 import {
   mapJimakuSubtitleToEpisode,
   normalizeJimakuSubtitleName,
+  type JimakuEpisodeMappingResult,
   type JimakuEpisodeCandidate,
+  type NormalizedJimakuSubtitle,
 } from "./normalizer.ts";
+import {
+  recordJimakuCandidateMatchResult,
+  recordJimakuHarvestedCandidates,
+  type JimakuHarvestPersistResult,
+} from "./candidate-store.ts";
+import {
+  getJimakuCandidateLifecycleSnapshot,
+  processDownloadedCandidateLifecycle,
+  type JimakuDeletePolicy,
+  type JimakuLanguageTag,
+} from "./lifecycle-store.ts";
 import { parseSeasonNumberFromText } from "../parser/raw-parser.ts";
 import { getEnabledSources } from "../rss/source-crud.ts";
 import type { PikPakClient } from "../pikpak/client.ts";
@@ -77,6 +90,12 @@ export interface ProcessJimakuSubjectOptions {
   maxPages: number;
   allowedExtensions: string[];
   preferredLanguages: string[];
+  languageWhitelist?: JimakuLanguageTag[];
+  deletePolicy?: JimakuDeletePolicy;
+  skipDownloadedCandidates?: boolean;
+  skipDeletedCandidates?: boolean;
+  skipRenamedCandidates?: boolean;
+  matchThreshold?: number;
   maxAgeDays: number;
   stagingDir?: string;
   requestTimeoutMs?: number;
@@ -85,6 +104,11 @@ export interface ProcessJimakuSubjectOptions {
   pikpakClient?: PikPakClient;
   searchEntries?: (query: string) => Promise<JimakuSearchResult[]>;
   fetchEntry?: (entryId: number, page: number) => Promise<JimakuEntryPage>;
+  recordHarvestedCandidates?: (
+    subject: JimakuRolloutSubject,
+    entry: JimakuEntryPage,
+    items: JimakuSubtitleItem[],
+  ) => JimakuHarvestPersistResult;
   stageDownload?: (subject: JimakuRolloutSubject, item: JimakuSubtitleItem) => Promise<JimakuStageDownloadResult>;
   manualConfirm?: (result: JimakuSubjectRunResult) => Promise<boolean> | boolean;
   resolveDeliveryTarget?: (subject: JimakuRolloutSubject, item: JimakuSubtitleItem, target: JimakuEpisodeCandidate) => Promise<JimakuDeliveryTarget | null>;
@@ -137,6 +161,16 @@ function overlapScore(left: string, right: string): number {
 
   const overlap = leftTokens.filter((token) => rightTokens.has(token)).length;
   return overlap / leftTokens.length;
+}
+
+function scoreTitleTokens(left: string[], right: string[]): number {
+  if (left.length === 0 || right.length === 0) {
+    return 0;
+  }
+
+  const rightSet = new Set(right);
+  const overlap = left.filter((token) => rightSet.has(token)).length;
+  return overlap / left.length;
 }
 
 function scoreSearchResult(subject: JimakuRolloutSubject, result: JimakuSearchResult): number {
@@ -211,9 +245,78 @@ function pickSearchResult(subject: JimakuRolloutSubject, suggestions: JimakuSear
   return scored[0]?.result ?? null;
 }
 
-function rankSubtitleItem(subject: JimakuRolloutSubject, item: JimakuSubtitleItem, index: number) {
+function mapJimakuSubtitleWithLocalFallback(
+  subject: JimakuRolloutSubject,
+  normalized: NormalizedJimakuSubtitle,
+  index: number,
+  matchThreshold: number,
+): JimakuEpisodeMappingResult {
+  if (normalized.mappingState === "low-confidence" && normalized.titleTokens.length === 0) {
+    return {
+      state: "unmapped",
+      confidence: 0,
+      target: null,
+      candidates: [],
+      requiresManualConfirmation: true,
+      reason: "subtitle filename could not be parsed confidently",
+    };
+  }
+
+  const subjectTokens = uniqueStrings(subject.titles.flatMap((title) => tokenize(title)));
+  const titleScore = scoreTitleTokens(normalized.titleTokens, subjectTokens);
+  const seasonMatches = normalized.season === null || normalized.season === subject.season;
+
+  if (!seasonMatches || titleScore === 0) {
+    return {
+      state: "unmapped",
+      confidence: 0,
+      target: null,
+      candidates: [],
+      requiresManualConfirmation: true,
+      reason: "local subject titles did not match normalized subtitle metadata",
+    };
+  }
+
+  const inferredTarget: JimakuEpisodeCandidate = {
+    subjectId: subject.subjectId,
+    subjectTitle: subject.titles[0] ?? `subject-${subject.subjectId}`,
+    aliases: subject.titles.slice(1),
+    season: normalized.season ?? subject.season,
+    episode: normalized.episode ?? index + 1,
+    episodeTitle: null,
+  };
+  const confidence = normalized.episode !== null
+    ? Number((0.55 + titleScore * 0.45).toFixed(4))
+    : Number((0.45 + titleScore * 0.25).toFixed(4));
+
+  if (normalized.episode !== null && confidence >= matchThreshold) {
+    return {
+      state: "matched",
+      confidence,
+      target: inferredTarget,
+      candidates: [{ target: inferredTarget, score: confidence }],
+      requiresManualConfirmation: false,
+      reason: "local fallback matched parsed season and episode from subtitle title",
+    };
+  }
+
+  return {
+    state: "unmapped",
+    confidence,
+    target: null,
+    candidates: [{ target: inferredTarget, score: confidence }],
+    requiresManualConfirmation: true,
+    reason: normalized.episode !== null
+      ? "local fallback confidence below automatic threshold"
+      : "episode inferred from candidate order, pending review",
+  };
+}
+
+function rankSubtitleItem(subject: JimakuRolloutSubject, item: JimakuSubtitleItem, index: number, matchThreshold: number) {
   const normalized = normalizeJimakuSubtitleName(item.name);
-  const mapping = mapJimakuSubtitleToEpisode(normalized, subject.episodeCandidates);
+  const mapping = subject.episodeCandidates.length > 0
+    ? mapJimakuSubtitleToEpisode(normalized, subject.episodeCandidates)
+    : mapJimakuSubtitleWithLocalFallback(subject, normalized, index, matchThreshold);
   const mappingRank = mapping.state === "matched" ? 3 : mapping.state === "ambiguous" ? 2 : 1;
 
   return {
@@ -289,7 +392,16 @@ export async function prepareJimakuRolloutSubjects(
     }
 
     const season = parseSeasonNumberFromText(subject.nameCn) ?? parseSeasonNumberFromText(subject.name) ?? 1;
-    const episodes = await getEpisodes(subjectId, 200);
+    let episodes = null;
+    try {
+      episodes = await getEpisodes(subjectId, 200);
+    } catch (error) {
+      logger.warn("Bangumi episodes fetch failed during Jimaku rollout preparation", {
+        subjectId,
+        error: String(error),
+      });
+    }
+
     const episodeCandidates = (episodes ?? [])
       .map((episode) => ({
         subjectId,
@@ -332,6 +444,14 @@ export async function processJimakuSubject(
     }));
   const deliverSubtitleImpl = options.deliverSubtitle
     ?? ((request: JimakuDeliveryRequest) => deliverJimakuSubtitle(request, options.pikpakClient));
+  const recordHarvestedCandidatesImpl = options.recordHarvestedCandidates
+    ?? ((currentSubject: JimakuRolloutSubject, entry: JimakuEntryPage, items: JimakuSubtitleItem[]) => recordJimakuHarvestedCandidates(currentSubject, entry, items));
+  const matchThreshold = options.matchThreshold ?? 0.8;
+  const languageWhitelist = options.languageWhitelist ?? ["chinese"];
+  const deletePolicy = options.deletePolicy ?? "observe-only";
+  const skipDownloadedCandidates = options.skipDownloadedCandidates ?? true;
+  const skipDeletedCandidates = options.skipDeletedCandidates ?? true;
+  const skipRenamedCandidates = options.skipRenamedCandidates ?? true;
 
   const discoveredEntry = await discoverSubjectEntry(subject, searchEntriesImpl);
   if (!discoveredEntry) {
@@ -343,6 +463,14 @@ export async function processJimakuSubject(
   }
 
   const entry = await collectEntryItems(discoveredEntry.entryId, options.maxPages, fetchEntryImpl);
+  const harvestResult = recordHarvestedCandidatesImpl(subject, entry, entry.items);
+  logger.info("Jimaku subject harvest indexed", {
+    subjectId: subject.subjectId,
+    entryId: entry.entryId,
+    itemCount: entry.items.length,
+    inserted: harvestResult.inserted,
+    updated: harvestResult.updated,
+  });
   const filteredItems = filterJimakuSubtitleItems(entry.items, {
     allowedExtensions: options.allowedExtensions,
     preferredLanguages: options.preferredLanguages,
@@ -360,9 +488,31 @@ export async function processJimakuSubject(
   }
 
   const ranked = filteredItems
-    .map((item, index) => rankSubtitleItem(subject, item, index))
+    .map((item, index) => {
+      const rankedItem = rankSubtitleItem(subject, item, index, matchThreshold);
+      recordJimakuCandidateMatchResult(subject, entry, item, rankedItem.mapping, matchThreshold);
+      return rankedItem;
+    })
     .sort((left, right) => right.mappingRank - left.mappingRank || right.mapping.confidence - left.mapping.confidence || left.index - right.index);
   const selected = ranked[0]!;
+
+  const lifecycleSnapshot = getJimakuCandidateLifecycleSnapshot(subject, entry, selected.item);
+  if (
+    lifecycleSnapshot
+    && ((skipDownloadedCandidates && ["downloaded", "language_checked"].includes(lifecycleSnapshot.currentStatus))
+      || (skipDeletedCandidates && lifecycleSnapshot.currentStatus === "deleted")
+      || (skipRenamedCandidates && lifecycleSnapshot.currentStatus === "renamed"))
+  ) {
+    return {
+      subjectId: subject.subjectId,
+      status: "skipped",
+      entryId: entry.entryId,
+      entryTitle: entry.title,
+      selectedSubtitleName: selected.item.name,
+      reason: `skip lifecycle finalized candidate: ${lifecycleSnapshot.currentStatus}`,
+      outputPath: lifecycleSnapshot.finalFilePath ?? lifecycleSnapshot.localFilePath,
+    };
+  }
 
   if (options.mode === "read-only") {
     return {
@@ -405,13 +555,25 @@ export async function processJimakuSubject(
     const download = options.stageDownload
       ? await options.stageDownload(subject, selected.item)
       : await defaultStageDownload(subject, selected.item, options.stagingDir!);
+    const downloadedBytes = statSync(download.filePath).size;
+    const lifecycleResult = processDownloadedCandidateLifecycle(subject, entry, selected.item, {
+      localFilePath: download.filePath,
+      languageWhitelist,
+      deletePolicy,
+    });
+    logger.info("Jimaku download lifecycle recorded", {
+      subjectId: subject.subjectId,
+      entryId: entry.entryId,
+      subtitleName: selected.item.name,
+      downloadedBytes,
+    });
     return {
       subjectId: subject.subjectId,
       status: "downloaded",
       entryId: entry.entryId,
       entryTitle: entry.title,
       selectedSubtitleName: selected.item.name,
-      outputPath: download.filePath,
+      outputPath: lifecycleResult.finalFilePath ?? download.filePath,
     };
   }
 
@@ -460,13 +622,19 @@ export async function processJimakuSubject(
     };
   }
 
+  const lifecycleResult = processDownloadedCandidateLifecycle(subject, entry, selected.item, {
+    localFilePath: deliveryResult.sidecarPath ?? null,
+    languageWhitelist,
+    deletePolicy,
+  });
+
   return {
     subjectId: subject.subjectId,
     status: "delivered",
     entryId: entry.entryId,
     entryTitle: entry.title,
     selectedSubtitleName: selected.item.name,
-    outputPath: deliveryResult.sidecarPath,
+    outputPath: lifecycleResult.finalFilePath ?? deliveryResult.sidecarPath,
   };
 }
 
@@ -494,6 +662,12 @@ export async function runJimakuRollout(
           maxPages: options.maxPages ?? 1,
           allowedExtensions: options.allowedExtensions ?? ["ass", "srt"],
           preferredLanguages: options.preferredLanguages ?? ["CHS", "CHT", "JPN", "ja[cc]"],
+          languageWhitelist: options.languageWhitelist,
+          deletePolicy: options.deletePolicy,
+          skipDownloadedCandidates: options.skipDownloadedCandidates,
+          skipDeletedCandidates: options.skipDeletedCandidates,
+          skipRenamedCandidates: options.skipRenamedCandidates,
+          matchThreshold: options.matchThreshold,
           maxAgeDays: options.maxAgeDays ?? 3650,
           stagingDir: options.stagingDir,
           requestTimeoutMs: options.requestTimeoutMs,
@@ -577,6 +751,12 @@ export async function runJimakuRolloutFromDatabase(
     maxPages: options.maxPages ?? config.jimaku.maxPages,
     allowedExtensions: options.allowedExtensions ?? config.jimaku.allowedExtensions,
     preferredLanguages: options.preferredLanguages ?? ["CHS", "CHT", "JPN", "ja[cc]"],
+    languageWhitelist: options.languageWhitelist ?? config.jimaku.languageWhitelist,
+    deletePolicy: options.deletePolicy ?? config.jimaku.deletePolicy,
+    skipDownloadedCandidates: options.skipDownloadedCandidates ?? config.jimaku.skipDownloadedCandidates,
+    skipDeletedCandidates: options.skipDeletedCandidates ?? config.jimaku.skipDeletedCandidates,
+    skipRenamedCandidates: options.skipRenamedCandidates ?? config.jimaku.skipRenamedCandidates,
+    matchThreshold: options.matchThreshold ?? config.jimaku.matchThreshold,
     maxAgeDays: options.maxAgeDays ?? 3650,
     stagingDir: options.stagingDir ?? resolveConfigPath("data/jimaku-rollout-downloads"),
     requestTimeoutMs: options.requestTimeoutMs ?? Math.max(config.jimaku.requestTimeoutMs, subjectTimeoutMs),

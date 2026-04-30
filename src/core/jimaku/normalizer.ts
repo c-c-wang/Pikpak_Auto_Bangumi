@@ -111,6 +111,22 @@ function fallbackSeasonEpisode(name: string): { season: number | null; episode: 
     };
   }
 
+  const seasonWordPatterns = [
+    /(\d{1,2})(?:st|nd|rd|th)\s+season\s*[- ]\s*(\d{1,3})/i,
+    /season\s*(\d{1,2})\s*[- ]\s*(\d{1,3})/i,
+    /第\s*(\d{1,2})\s*季\s*[- ]\s*(\d{1,3})/u,
+  ];
+
+  for (const pattern of seasonWordPatterns) {
+    const match = basename.match(pattern);
+    if (match) {
+      return {
+        season: Number(match[1]),
+        episode: Number(match[2]),
+      };
+    }
+  }
+
   const patterns = [
     /(?:^|\s|-|\[)(\d{1,3})(?:\]|\s|$)/,
     /第\s*(\d{1,3})\s*[話话]/u,
@@ -131,6 +147,9 @@ function buildFallbackTitle(name: string): string | null {
     .replace(/^[\[【][^\]】]+[\]】]\s*/u, "")
     .replace(/\.[A-Za-z0-9]{2,4}$/u, "")
     .replace(/S\d{1,2}E\d{1,3}/giu, " ")
+    .replace(/\d{1,2}(?:st|nd|rd|th)\s+season\s*[- ]\s*\d{1,3}/giu, " ")
+    .replace(/season\s*\d{1,2}\s*[- ]\s*\d{1,3}/giu, " ")
+    .replace(/第\s*\d{1,2}\s*季\s*[- ]\s*\d{1,3}/gu, " ")
     .replace(/第\s*\d+\s*[話话]/gu, " ")
     .replace(/\[[^\]]+\]/g, " ")
     .replace(/\([^)]*\)/g, " ")

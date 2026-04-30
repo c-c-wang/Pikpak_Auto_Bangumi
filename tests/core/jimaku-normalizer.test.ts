@@ -61,6 +61,18 @@ describe("Jimaku subtitle normalizer", () => {
     expect(result.confidence).toBeGreaterThanOrEqual(0.8);
   });
 
+  test("parses season-word title patterns such as 4th season - 03", () => {
+    const normalized = normalizeJimakuSubtitleName(
+      "[SubGroup] Tensei Shitara Slime Datta Ken 4th Season - 03 [CHS].ass",
+    );
+
+    expect(normalized.mappingState).toBe("parsed");
+    expect(normalized.season).toBe(4);
+    expect(normalized.episode).toBe(3);
+    expect(normalized.titleTokens).toContain("tensei");
+    expect(normalized.titleTokens).toContain("slime");
+  });
+
   test("marks ambiguous mapping when multiple targets score similarly", () => {
     const normalized = normalizeJimakuSubtitleName("Kamiina Botan - 01.ass");
     const result = mapJimakuSubtitleToEpisode(normalized, [

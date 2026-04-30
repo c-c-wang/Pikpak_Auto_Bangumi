@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import { mkdirSync, rmSync } from "fs";
+import { mkdirSync, rmSync, writeFileSync } from "fs";
 import { resolve } from "path";
+import { closeDb, getDb } from "../../src/core/db/connection.ts";
+import { listJimakuHarvestedCandidates } from "../../src/core/jimaku/candidate-store.ts";
 import type { JimakuEpisodeCandidate } from "../../src/core/jimaku/normalizer.ts";
 import {
   processJimakuSubject,
@@ -46,11 +48,14 @@ function createSubject(subjectId: number, overrides: Partial<JimakuRolloutSubjec
 }
 
 beforeEach(() => {
+  closeDb();
+  getDb(":memory:");
   rmSync(TEST_DIR, { recursive: true, force: true });
   mkdirSync(TEST_DIR, { recursive: true });
 });
 
 afterEach(() => {
+  closeDb();
   rmSync(TEST_DIR, { recursive: true, force: true });
   mock.restore();
 });
@@ -218,6 +223,107 @@ describe("Jimaku rollout runner", () => {
     expect(result.entryId).toBe(11786);
   });
 
+  test("matches parsed season-episode titles without Bangumi episode candidates", async () => {
+    const subject = createSubject(9001, {
+      titles: [
+        "Tensei Shitara Slime Datta Ken 4th Season",
+        "关于我转生变成史莱姆这档事 第四季",
+      ],
+      season: 4,
+      episodeCandidates: [],
+    });
+
+    const result = await processJimakuSubject(subject, {
+      mode: "read-only",
+      maxPages: 1,
+      allowedExtensions: ["ass"],
+      preferredLanguages: ["CHS"],
+      matchThreshold: 0.8,
+      maxAgeDays: 30,
+      searchEntries: async () => [{ entryId: 11786, title: subject.titles[0]! }],
+      fetchEntry: async () => ({
+        entryId: 11786,
+        title: subject.titles[0]!,
+        pagination: { currentPage: 1, totalPages: 1, nextPage: null },
+        items: [createEntryItem("[SubGroup] Tensei Shitara Slime Datta Ken 4th Season - 03 [CHS].ass")],
+      }),
+    });
+
+    const rows = listJimakuHarvestedCandidates(subject.subjectId);
+    expect(result.status).toBe("harvested");
+    expect(result.requiresManualConfirmation).toBe(false);
+    expect(rows[0]).toMatchObject({
+      matchStatus: "matched",
+      matchedEpisodeNumber: 3,
+    });
+  });
+
+  test("uses sequence-assisted fallback as pending review when episode number is missing", async () => {
+    const subject = createSubject(9002, {
+      titles: ["[Oshi no Ko] 2nd Season", "【我推的孩子】第2季"],
+      season: 2,
+      episodeCandidates: [],
+    });
+
+    const result = await processJimakuSubject(subject, {
+      mode: "download",
+      maxPages: 1,
+      allowedExtensions: ["ass"],
+      preferredLanguages: ["CHS"],
+      matchThreshold: 0.8,
+      maxAgeDays: 30,
+      stagingDir: TEST_DIR,
+      searchEntries: async () => [{ entryId: 5935, title: subject.titles[0]! }],
+      fetchEntry: async () => ({
+        entryId: 5935,
+        title: subject.titles[0]!,
+        pagination: { currentPage: 1, totalPages: 1, nextPage: null },
+        items: [createEntryItem("[SubGroup] [Oshi no Ko] 2nd Season [CHS].ass")],
+      }),
+    });
+
+    const rows = listJimakuHarvestedCandidates(subject.subjectId);
+    expect(result.status).toBe("manual_confirmation");
+    expect(result.requiresManualConfirmation).toBe(true);
+    expect(rows[0]).toMatchObject({
+      matchStatus: "low_confidence",
+      matchedEpisodeNumber: null,
+    });
+  });
+
+  test("marks low-confidence titles as pending review instead of auto-processing", async () => {
+    const subject = createSubject(9003, {
+      titles: ["Any Subject", "任意番剧"],
+      season: 1,
+      episodeCandidates: [],
+    });
+
+    const result = await processJimakuSubject(subject, {
+      mode: "download",
+      maxPages: 1,
+      allowedExtensions: ["ass"],
+      preferredLanguages: ["CHS"],
+      matchThreshold: 0.8,
+      maxAgeDays: 30,
+      stagingDir: TEST_DIR,
+      searchEntries: async () => [{ entryId: 6001, title: subject.titles[0]! }],
+      fetchEntry: async () => ({
+        entryId: 6001,
+        title: subject.titles[0]!,
+        pagination: { currentPage: 1, totalPages: 1, nextPage: null },
+        items: [createEntryItem("subtitle-pack-final.ass")],
+      }),
+    });
+
+    const rows = listJimakuHarvestedCandidates(subject.subjectId);
+    expect(result.status).toBe("manual_confirmation");
+    expect(result.requiresManualConfirmation).toBe(true);
+    expect(rows[0]).toMatchObject({
+      matchStatus: "manual_review",
+      matchedEpisodeNumber: null,
+    });
+  });
+
   test("delivers matched subtitles automatically when a delivery target is available", async () => {
     const deliverSubtitle = mock(async (request) => ({
       success: true,
@@ -256,5 +362,46 @@ describe("Jimaku rollout runner", () => {
       deliveryMode: "local",
       languageHints: ["CHS"],
     });
+  });
+
+  test("skips already finalized candidates on repeated runs", async () => {
+    const subject = createSubject(7001);
+    let downloadCount = 0;
+    const stageDownload = mock(async () => {
+      downloadCount += 1;
+      const path = resolve(TEST_DIR, `repeat-run-${downloadCount}.ass`);
+      writeFileSync(path, `subtitle-${downloadCount}`);
+      return { filePath: path };
+    });
+
+    const baseOptions = {
+      mode: "download" as const,
+      maxPages: 1,
+      allowedExtensions: ["ass"],
+      preferredLanguages: ["CHS"],
+      languageWhitelist: ["chinese"] as const,
+      deletePolicy: "observe-only" as const,
+      skipDownloadedCandidates: true,
+      skipDeletedCandidates: true,
+      skipRenamedCandidates: true,
+      maxAgeDays: 30,
+      stagingDir: TEST_DIR,
+      searchEntries: async () => [{ entryId: 5935, title: "[Oshi no Ko] 2nd Season" }],
+      fetchEntry: async () => ({
+        entryId: 5935,
+        title: "[Oshi no Ko] 2nd Season",
+        pagination: { currentPage: 1, totalPages: 1, nextPage: null },
+        items: [createEntryItem("[SubGroup] [Oshi no Ko] S02E01 [CHS].ass")],
+      }),
+      stageDownload,
+    };
+
+    const first = await processJimakuSubject(subject, baseOptions);
+    const second = await processJimakuSubject(subject, baseOptions);
+
+    expect(first.status).toBe("downloaded");
+    expect(second.status).toBe("skipped");
+    expect(second.reason).toContain("skip lifecycle finalized candidate");
+    expect(downloadCount).toBe(1);
   });
 });

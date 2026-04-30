@@ -1,11 +1,16 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { sql } from "drizzle-orm";
+import { mkdirSync, rmSync, writeFileSync } from "fs";
+import { resolve } from "path";
 import { closeDb, getDb } from "../../src/core/db/connection.ts";
+import { processJimakuSubject, type JimakuRolloutSubject } from "../../src/core/jimaku/runner.ts";
 import {
   buildJimakuSyncSummary,
   listJimakuSyncStates,
   syncJimakuSubjects,
 } from "../../src/core/jimaku/sync.ts";
+
+const TEST_DIR = resolve("temp", "jimaku-sync-repeat-test");
 
 function initTestDb() {
   const db = getDb(":memory:");
@@ -41,15 +46,69 @@ function initTestDb() {
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
   )`);
+  db.run(sql`CREATE TABLE IF NOT EXISTS jimaku_subtitle_candidates (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    subject_id INTEGER NOT NULL,
+    subject_title TEXT NOT NULL,
+    season_number INTEGER NOT NULL,
+    entry_id INTEGER,
+    entry_title TEXT,
+    candidate_key TEXT NOT NULL UNIQUE,
+    source_entry_id INTEGER,
+    subtitle_name TEXT NOT NULL,
+    download_url TEXT NOT NULL,
+    source_size_bytes INTEGER,
+    uploaded_at TEXT,
+    match_status TEXT NOT NULL DEFAULT 'pending',
+    match_confidence_basis_points INTEGER NOT NULL DEFAULT 0,
+    matched_episode_number INTEGER,
+    match_reason TEXT,
+    first_seen_at TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`);
+  db.run(sql`CREATE TABLE IF NOT EXISTS jimaku_subtitle_decision_records (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    candidate_id INTEGER NOT NULL,
+    decision_state TEXT NOT NULL DEFAULT 'pending',
+    language_tag TEXT NOT NULL DEFAULT 'unknown',
+    language_evidence_json TEXT NOT NULL DEFAULT '[]',
+    delete_reason TEXT,
+    decided_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`);
+  db.run(sql`CREATE TABLE IF NOT EXISTS jimaku_subtitle_lifecycle_state (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    candidate_id INTEGER NOT NULL UNIQUE,
+    current_status TEXT NOT NULL DEFAULT 'discovered',
+    local_file_path TEXT,
+    local_file_size_bytes INTEGER,
+    final_file_name TEXT,
+    final_file_path TEXT,
+    last_action_name TEXT NOT NULL DEFAULT 'discover',
+    last_action_reason TEXT,
+    downloaded_at TEXT,
+    language_checked_at TEXT,
+    deleted_at TEXT,
+    renamed_at TEXT,
+    last_action_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`);
 }
 
 beforeEach(() => {
   closeDb();
   initTestDb();
+  rmSync(TEST_DIR, { recursive: true, force: true });
+  mkdirSync(TEST_DIR, { recursive: true });
 });
 
 afterEach(() => {
   closeDb();
+  rmSync(TEST_DIR, { recursive: true, force: true });
 });
 
 describe("Jimaku sync service", () => {
@@ -199,5 +258,103 @@ describe("Jimaku sync service", () => {
     expect(summary.metrics.deliveryFailureRate).toBe(0.5);
     expect(summary.metrics.rollbackSuggested).toBe(true);
     expect(summary.metrics.rollbackReason).toContain("threshold 0.4");
+  });
+
+  test("repeated sync runs skip finalized subtitles and keep only incremental work", async () => {
+    const subject: JimakuRolloutSubject = {
+      subjectId: 880001,
+      season: 2,
+      titles: ["[Oshi no Ko] 2nd Season"],
+      episodeCandidates: [{
+        subjectId: 880001,
+        subjectTitle: "[Oshi no Ko] 2nd Season",
+        aliases: [],
+        season: 2,
+        episode: 1,
+        episodeTitle: "Episode 1",
+      }],
+    };
+    let downloadCount = 0;
+
+    const executeRollout = async (subjects: JimakuRolloutSubject[]) => {
+      const results = await Promise.all(subjects.map((item) => processJimakuSubject(item, {
+        mode: "download",
+        maxPages: 1,
+        allowedExtensions: ["ass"],
+        preferredLanguages: ["CHS"],
+        languageWhitelist: ["chinese"],
+        deletePolicy: "observe-only",
+        skipDownloadedCandidates: true,
+        skipDeletedCandidates: true,
+        skipRenamedCandidates: true,
+        matchThreshold: 0.8,
+        maxAgeDays: 30,
+        stagingDir: TEST_DIR,
+        searchEntries: async () => [{ entryId: 5935, title: "[Oshi no Ko] 2nd Season" }],
+        fetchEntry: async () => ({
+          entryId: 5935,
+          title: "[Oshi no Ko] 2nd Season",
+          pagination: { currentPage: 1, totalPages: 1, nextPage: null },
+          items: [{
+            name: "[SubGroup] [Oshi no Ko] S02E01 [CHS].ass",
+            downloadUrl: "https://jimaku.cc/entry/5935/download/file.ass",
+            sizeLabel: "1.2 MB",
+            sizeBytes: 1_200_000,
+            publishLabel: "2天前",
+            extension: "ass",
+            languageHints: ["CHS"],
+            season: 2,
+            episode: 1,
+          }],
+        }),
+        stageDownload: async () => {
+          downloadCount += 1;
+          const filePath = resolve(TEST_DIR, `sync-repeat-${downloadCount}.ass`);
+          writeFileSync(filePath, `sync-repeat-${downloadCount}`);
+          return { filePath };
+        },
+      })));
+
+      const counts = {
+        harvested: 0,
+        downloaded: 0,
+        delivered: 0,
+        manual_confirmation: 0,
+        timed_out: 0,
+        failed: 0,
+        skipped: 0,
+      };
+      for (const result of results) {
+        counts[result.status] += 1;
+      }
+
+      return { results, counts };
+    };
+
+    const first = await syncJimakuSubjects({
+      mode: "download",
+      maxSubjects: 1,
+      subjectCadenceMs: 0,
+      subjectTimeoutMs: 30_000,
+    }, {
+      prepareSubjects: async () => [subject],
+      executeRollout,
+      nowIso: () => "2026-04-30T02:00:00.000Z",
+    });
+
+    const second = await syncJimakuSubjects({
+      mode: "download",
+      maxSubjects: 1,
+      subjectCadenceMs: 0,
+      subjectTimeoutMs: 30_000,
+    }, {
+      prepareSubjects: async () => [subject],
+      executeRollout,
+      nowIso: () => "2026-04-30T02:05:00.000Z",
+    });
+
+    expect(first.counts.downloaded).toBe(1);
+    expect(second.counts.skipped).toBe(1);
+    expect(downloadCount).toBe(1);
   });
 });

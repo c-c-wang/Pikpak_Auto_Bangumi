@@ -2,7 +2,13 @@ import { eq, sql } from "drizzle-orm";
 import { initBangumi, isBangumiConfigured } from "../bangumi/index.ts";
 import { getConfig, resolveConfigPath } from "../config/config.ts";
 import { closeDb, getDb } from "../db/connection.ts";
-import { jimakuDeliveryTasks, jimakuSubjectSyncState } from "../db/schema.ts";
+import {
+  jimakuDeliveryTasks,
+  jimakuSubtitleCandidates,
+  jimakuSubtitleDecisionRecords,
+  jimakuSubtitleLifecycleState,
+  jimakuSubjectSyncState,
+} from "../db/schema.ts";
 import { createLogger } from "../logger.ts";
 import { getPikPakClient } from "../pikpak/client.ts";
 import {
@@ -48,6 +54,10 @@ export interface JimakuSyncSummaryItem {
   lastSyncedAt: string;
   pushStatus: string | null;
   cloudFileId: string | null;
+  lifecycleStatus: string | null;
+  languageDecision: string | null;
+  deleteStatus: string | null;
+  renameStatus: string | null;
 }
 
 export interface JimakuSyncSummary {
@@ -110,6 +120,19 @@ function buildRolloutMetrics(
       : null,
   };
 }
+
+function findLatestByCandidateId<T extends { candidateId: number; createdAt: string }>(
+  rows: T[],
+  candidateId: number,
+): T | null {
+  const matched = rows.filter((row) => row.candidateId === candidateId);
+  if (matched.length === 0) {
+    return null;
+  }
+
+  return matched.sort((left, right) => right.createdAt.localeCompare(left.createdAt))[0] ?? null;
+}
+
 function createSummaryCounts(): JimakuSyncSummary["counts"] {
   return {
     harvested: 0,
@@ -267,10 +290,20 @@ export function buildJimakuSyncSummary(options: {
   const db = getDb();
   const states = listJimakuSyncStates(options.subjectIds);
   let deliveryTasks: Array<typeof jimakuDeliveryTasks.$inferSelect> = [];
+  let subtitleCandidates: Array<typeof jimakuSubtitleCandidates.$inferSelect> = [];
+  let lifecycleStates: Array<typeof jimakuSubtitleLifecycleState.$inferSelect> = [];
+  let decisionRecords: Array<typeof jimakuSubtitleDecisionRecords.$inferSelect> = [];
   try {
     deliveryTasks = db.select().from(jimakuDeliveryTasks).all();
   } catch (error) {
     logger.warn("Jimaku delivery tasks unavailable while building sync summary", { error: String(error) });
+  }
+  try {
+    subtitleCandidates = db.select().from(jimakuSubtitleCandidates).all();
+    lifecycleStates = db.select().from(jimakuSubtitleLifecycleState).all();
+    decisionRecords = db.select().from(jimakuSubtitleDecisionRecords).all();
+  } catch (error) {
+    logger.warn("Jimaku lifecycle tables unavailable while building sync summary", { error: String(error) });
   }
   const counts = createSummaryCounts();
 
@@ -283,6 +316,21 @@ export function buildJimakuSyncSummary(options: {
 
       return !!state.selectedSubtitleName && task.subtitleName === state.selectedSubtitleName;
     });
+    const matchedCandidate = subtitleCandidates
+      .filter((candidate) => candidate.subjectId === state.subjectId && candidate.subtitleName === state.selectedSubtitleName)
+      .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))[0];
+    const matchedLifecycle = matchedCandidate
+      ? lifecycleStates.find((item) => item.candidateId === matchedCandidate.id)
+      : null;
+    const matchedDecision = matchedCandidate
+      ? findLatestByCandidateId(decisionRecords, matchedCandidate.id)
+      : null;
+    const deleteStatus = matchedDecision?.decisionState === "delete"
+      ? (matchedLifecycle?.currentStatus === "deleted" ? "deleted" : "pending")
+      : null;
+    const renameStatus = matchedLifecycle?.currentStatus === "renamed"
+      ? "renamed"
+      : null;
 
     return {
       subjectId: state.subjectId,
@@ -299,6 +347,10 @@ export function buildJimakuSyncSummary(options: {
       lastSyncedAt: state.lastSyncedAt,
       pushStatus: matchedTask?.status ?? null,
       cloudFileId: matchedTask?.cloudFileId ?? null,
+      lifecycleStatus: matchedLifecycle?.currentStatus ?? null,
+      languageDecision: matchedDecision?.languageTag ?? null,
+      deleteStatus,
+      renameStatus,
     } satisfies JimakuSyncSummaryItem;
   });
 
@@ -365,6 +417,12 @@ async function runDefaultJimakuRollout(
       maxPages: config.jimaku.maxPages,
       allowedExtensions: config.jimaku.allowedExtensions,
       preferredLanguages: ["CHS", "CHT", "JPN", "ja[cc]"],
+      languageWhitelist: config.jimaku.languageWhitelist,
+      deletePolicy: config.jimaku.deletePolicy,
+      skipDownloadedCandidates: config.jimaku.skipDownloadedCandidates,
+      skipDeletedCandidates: config.jimaku.skipDeletedCandidates,
+      skipRenamedCandidates: config.jimaku.skipRenamedCandidates,
+      matchThreshold: config.jimaku.matchThreshold,
       maxAgeDays: 3650,
       stagingDir: resolvedStagingDir,
       requestTimeoutMs: Math.max(config.jimaku.requestTimeoutMs, options.subjectTimeoutMs),

@@ -26,10 +26,17 @@ describe("config schema", () => {
     expect(config.rename.template).toBe("{title} S{season}E{episode}.{ext}");
     expect(config.bangumi.token).toBe("");
     expect(config.jimaku.enabled).toBe(false);
+    expect(config.jimaku.bulkHarvestEnabled).toBe(true);
     expect(config.jimaku.preferredNameDisplay).toBe("japanese");
     expect(config.jimaku.defaultTableSort).toBe("date");
     expect(config.jimaku.defaultTableSortOrder).toBe("asc");
     expect(config.jimaku.uiLanguage).toBe("en");
+    expect(config.jimaku.matchThreshold).toBe(0.6);
+    expect(config.jimaku.languageWhitelist).toEqual(["chinese"]);
+    expect(config.jimaku.deletePolicy).toBe("observe-only");
+    expect(config.jimaku.skipDownloadedCandidates).toBe(true);
+    expect(config.jimaku.skipDeletedCandidates).toBe(true);
+    expect(config.jimaku.skipRenamedCandidates).toBe(true);
     expect(config.jimaku.maxSubjectsPerRun).toBe(10);
     expect(config.jimaku.subjectIntervalSeconds).toBe(30);
     expect(config.jimaku.subjectTimeoutSeconds).toBe(30);
@@ -51,6 +58,9 @@ describe("config schema", () => {
   test("rejects unsafe Jimaku connector settings", () => {
     const result = AppConfigSchema.safeParse({
       jimaku: {
+        matchThreshold: 1.5,
+        languageWhitelist: [],
+        deletePolicy: "delete-all",
         requestTimeoutMs: 500,
         rateLimitPerMinute: 500,
         maxRetries: 20,
@@ -132,6 +142,9 @@ describe("loadConfig / saveConfig", () => {
   test("creates default config when file does not exist", () => {
     const config = loadConfig(TEST_CONFIG_PATH);
     expect(config.general.port).toBe(7810);
+    expect(config.jimaku.bulkHarvestEnabled).toBe(true);
+    expect(config.jimaku.languageWhitelist).toEqual(["chinese"]);
+    expect(config.jimaku.deletePolicy).toBe("observe-only");
     expect(existsSync(TEST_CONFIG_PATH)).toBe(true);
   });
 
@@ -165,11 +178,18 @@ describe("updateConfig", () => {
     const updated = updateConfig({
       jimaku: {
         enabled: true,
+        bulkHarvestEnabled: false,
         preferredNameDisplay: "english",
         defaultTableSort: "size",
         defaultTableSortOrder: "desc",
         uiLanguage: "ja",
         allowedExtensions: ["ass", "srt"],
+        matchThreshold: 0.72,
+        languageWhitelist: ["chinese", "english"],
+        deletePolicy: "delete-rejected",
+        skipDownloadedCandidates: false,
+        skipDeletedCandidates: true,
+        skipRenamedCandidates: false,
         maxSubjectsPerRun: 5,
         subjectIntervalSeconds: 45,
         subjectTimeoutSeconds: 60,
@@ -177,11 +197,18 @@ describe("updateConfig", () => {
     });
 
     expect(updated.jimaku.enabled).toBe(true);
+    expect(updated.jimaku.bulkHarvestEnabled).toBe(false);
     expect(updated.jimaku.preferredNameDisplay).toBe("english");
     expect(updated.jimaku.defaultTableSort).toBe("size");
     expect(updated.jimaku.defaultTableSortOrder).toBe("desc");
     expect(updated.jimaku.uiLanguage).toBe("ja");
     expect(updated.jimaku.allowedExtensions).toEqual(["ass", "srt"]);
+    expect(updated.jimaku.matchThreshold).toBe(0.72);
+    expect(updated.jimaku.languageWhitelist).toEqual(["chinese", "english"]);
+    expect(updated.jimaku.deletePolicy).toBe("delete-rejected");
+    expect(updated.jimaku.skipDownloadedCandidates).toBe(false);
+    expect(updated.jimaku.skipDeletedCandidates).toBe(true);
+    expect(updated.jimaku.skipRenamedCandidates).toBe(false);
     expect(updated.jimaku.maxSubjectsPerRun).toBe(5);
     expect(updated.jimaku.subjectIntervalSeconds).toBe(45);
     expect(updated.jimaku.subjectTimeoutSeconds).toBe(60);

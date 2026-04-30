@@ -45,11 +45,18 @@ describe("Config API", () => {
       body: JSON.stringify({
         jimaku: {
           enabled: true,
+          bulkHarvestEnabled: false,
           preferredNameDisplay: "english",
           defaultTableSort: "name",
           defaultTableSortOrder: "desc",
           uiLanguage: "ja",
           allowedExtensions: ["ass"],
+          matchThreshold: 0.7,
+          languageWhitelist: ["chinese", "english"],
+          deletePolicy: "delete-rejected",
+          skipDownloadedCandidates: false,
+          skipDeletedCandidates: true,
+          skipRenamedCandidates: false,
           rateLimitPerMinute: 30,
         },
       }),
@@ -58,11 +65,18 @@ describe("Config API", () => {
 
     expect(response.status).toBe(200);
     expect(data.jimaku.enabled).toBe(true);
+    expect(data.jimaku.bulkHarvestEnabled).toBe(false);
     expect(data.jimaku.preferredNameDisplay).toBe("english");
     expect(data.jimaku.defaultTableSort).toBe("name");
     expect(data.jimaku.defaultTableSortOrder).toBe("desc");
     expect(data.jimaku.uiLanguage).toBe("ja");
     expect(data.jimaku.allowedExtensions).toEqual(["ass"]);
+    expect(data.jimaku.matchThreshold).toBe(0.7);
+    expect(data.jimaku.languageWhitelist).toEqual(["chinese", "english"]);
+    expect(data.jimaku.deletePolicy).toBe("delete-rejected");
+    expect(data.jimaku.skipDownloadedCandidates).toBe(false);
+    expect(data.jimaku.skipDeletedCandidates).toBe(true);
+    expect(data.jimaku.skipRenamedCandidates).toBe(false);
     expect(data.jimaku.rateLimitPerMinute).toBe(30);
   });
 });

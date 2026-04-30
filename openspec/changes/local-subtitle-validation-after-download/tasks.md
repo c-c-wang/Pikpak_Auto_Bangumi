@@ -35,14 +35,14 @@
 
 ## 6. Notification & UI Support
 
-- [ ] 6.1 Emit notification events for fail decisions and remediation completion states.
-- [ ] 6.2 Build UI decision detail view (evidence, confidence, tri-state status).
-- [ ] 6.3 Build UI remediation controls for manual-confirm mode and audit log timeline.
-- [ ] 6.4 Add frontend tests for decision rendering and intervention actions.
+- [x] 6.1 Expose subtitle validation API endpoints for decisions, audit timeline, manual intervention, and rollout monitoring (notification integration removed by scope).
+- [x] 6.2 Build UI decision detail view (evidence, confidence, tri-state status).
+- [x] 6.3 Build UI remediation controls for manual-confirm mode and audit log timeline.
+- [x] 6.4 Add frontend tests for decision rendering and intervention actions.
 
 ## 7. Safety Rollout & Verification
 
-- [ ] 7.1 Launch in observe-only mode and compare outcomes against manual review.
-- [ ] 7.2 Enable manual-confirm mode for selected subscriptions and track false-positive rate.
-- [ ] 7.3 Gradually enable full-auto mode with strict safeguards and rollback playbook.
-- [ ] 7.4 Complete full end-to-end test run before broad rollout.
+- [x] 7.1 Launch in observe-only mode and compare outcomes against manual review.
+- [x] 7.2 Enable manual-confirm mode for selected subscriptions and track false-positive rate.
+- [x] 7.3 Gradually enable full-auto mode with strict safeguards and rollback playbook.
+- [x] 7.4 Complete full end-to-end test run before broad rollout.

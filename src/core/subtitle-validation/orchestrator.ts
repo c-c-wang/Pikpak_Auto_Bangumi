@@ -1,7 +1,12 @@
 import { createLogger } from "../logger.ts";
 import { getConfig } from "../config/config.ts";
-import { emitNotification } from "../notification/center.ts";
-import { recordSubtitleProbeResult, recordSubtitleDecision, recordRemediationAttempt, recordRemediationActionLogs } from "./store.ts";
+import {
+  recordSubtitleProbeResult,
+  recordSubtitleDecision,
+  recordRemediationAttempt,
+  recordRemediationActionLogs,
+  getRolloutMonitoringSnapshot,
+} from "./store.ts";
 import { probeSubtitleTracks } from "./probe-adapter.ts";
 import { decideSubtitleValidation } from "./decision-engine.ts";
 import {
@@ -18,6 +23,7 @@ import {
   type RemediationActionContext,
 } from "./remediation-actions.ts";
 import { recordFallbackChain, getFallbackChain, recordFallbackAttempt } from "./fallback-store.ts";
+import { resolveEffectiveRemediationMode } from "./rollout.ts";
 
 const logger = createLogger("subtitle-orchestrator");
 
@@ -86,22 +92,7 @@ export async function validateSubtitleWithRemediation(
     reasons: decision.reasons,
   });
 
-  // Step 3: Emit notification for fail decisions
-  if (decision.state === "fail") {
-    emitNotification({
-      type: "subtitle_validation_fail",
-      level: "warn",
-      message: `Subtitle validation failed for ${request.episodeTitle || "episode"}`,
-      context: {
-        filePath: request.filePath,
-        groupName: request.groupName,
-        reasons: decision.reasons,
-        confidence: decision.confidence,
-      },
-    });
-  }
-
-  // Step 4: If decision is pass or uncertain, skip remediation
+  // Step 3: If decision is pass or uncertain, skip remediation
   if (decision.state !== "fail") {
     return {
       taskId: request.taskId,
@@ -114,9 +105,27 @@ export async function validateSubtitleWithRemediation(
     };
   }
 
-  // Step 5: Run remediation workflow for fail decisions
+  const rolloutMetrics = getRolloutMonitoringSnapshot(policy.monitoringWindowHours);
+  const rolloutDecision = resolveEffectiveRemediationMode(policy, {
+    taskId: request.taskId,
+    filePath: request.filePath,
+    subscriptionId: request.subscriptionId,
+  }, {
+    totalFailInWindow: rolloutMetrics.decisions.fail,
+    manualRejectedInWindow: rolloutMetrics.manualRejectedInWindow,
+    falsePositiveRate: rolloutMetrics.falsePositiveRate,
+  });
+
+  logger.info("Resolved effective remediation mode", {
+    filePath: request.filePath,
+    inRolloutScope: rolloutDecision.inRolloutScope,
+    effectiveMode: rolloutDecision.effectiveMode,
+    reason: rolloutDecision.reason,
+  });
+
+  // Step 4: Run remediation workflow for fail decisions
   const remediationPolicy: RemediationPolicy = {
-    mode: policy.remediationMode,
+    mode: rolloutDecision.effectiveMode,
     deleteCloudEnabled: policy.deleteCloudEnabled,
     maxFallbackAttempts: policy.maxFallbackAttempts,
     fallbackCooldownMinutes: policy.fallbackCooldownMinutes,
@@ -202,10 +211,6 @@ export async function validateSubtitleWithRemediation(
   };
 
   const dependencies: RemediationExecutionDependencies = {
-    manualApproval: async () => {
-      logger.info("Manual approval required for remediation", { filePath: request.filePath });
-      return false;
-    },
     deleteCloudFile: async (cloudFileId: string) => {
       const actionContext: RemediationActionContext = {
         filePath: request.filePath,
@@ -258,18 +263,6 @@ export async function validateSubtitleWithRemediation(
       exhausted: isExhausted,
     });
   }
-
-  // Emit remediation completion notification
-  emitNotification({
-    type: "subtitle_remediation_complete",
-    level: remediation.status === "action-complete" ? "info" : "warn",
-    message: `Subtitle remediation ${remediation.status} for ${request.episodeTitle || "episode"}`,
-    context: {
-      filePath: request.filePath,
-      status: remediation.status,
-      reason: remediation.reason,
-    },
-  });
 
   return {
     taskId: request.taskId,

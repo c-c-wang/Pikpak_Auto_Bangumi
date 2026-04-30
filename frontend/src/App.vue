@@ -2,7 +2,7 @@
 import { h, ref, watch } from 'vue'
 import { NMessageProvider, NConfigProvider, darkTheme, NLayout, NLayoutSider, NMenu, NIcon } from 'naive-ui'
 import { useRoute, useRouter } from 'vue-router'
-import { TvOutline, SettingsOutline, DocumentTextOutline } from '@vicons/ionicons5'
+import { TvOutline, SettingsOutline, DocumentTextOutline, ShieldCheckmarkOutline } from '@vicons/ionicons5'
 
 const route = useRoute()
 const router = useRouter()
@@ -27,6 +27,11 @@ const menuOptions = [
     label: 'Jimaku 字幕',
     key: 'jimaku',
     icon: renderIcon(DocumentTextOutline)
+  },
+  {
+    label: '字幕验证',
+    key: 'subtitle-validation',
+    icon: renderIcon(ShieldCheckmarkOutline)
   }
 ]
 
@@ -45,6 +50,8 @@ const handleMenuClick = (key: string) => {
     router.push('/settings')
   } else if (key === 'jimaku') {
     router.push('/jimaku')
+  } else if (key === 'subtitle-validation') {
+    router.push('/subtitle-validation')
   }
 }
 </script>

@@ -12,6 +12,7 @@ import { danmakuRoutes } from "./routes/danmaku.ts";
 import { jimakuRoutes } from "./routes/jimaku.ts";
 import { mikanRoutes } from "./routes/mikan.ts";
 import { subscriptionsRoutes } from "./routes/subscriptions.ts";
+import { subtitleValidationRoutes } from "./routes/subtitle-validation.ts";
 import { jwtAuth } from "./middleware/auth.ts";
 import { resolveFrontendDistDir } from "./frontend-assets.ts";
 
@@ -42,6 +43,7 @@ const app = new Elysia()
   .use(danmakuRoutes)
   .use(jimakuRoutes)
   .use(subscriptionsRoutes)
+  .use(subtitleValidationRoutes)
   .get("/api/health", () => ({ status: "ok", timestamp: new Date().toISOString() }))
   .listen(config.general.port);
 

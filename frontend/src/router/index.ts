@@ -17,6 +17,11 @@ const routes = [
     path: '/jimaku',
     name: 'jimaku',
     component: () => import('../components/JimakuBrowser.vue')
+  },
+  {
+    path: '/subtitle-validation',
+    name: 'subtitle-validation',
+    component: () => import('../components/SubtitleValidationPage.vue')
   }
 ]
 

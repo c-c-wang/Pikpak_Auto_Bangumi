@@ -1,5 +1,4 @@
 import { existsSync, rmSync } from "fs";
-import { emitNotification, type NotificationEvent } from "../notification/center.ts";
 import type { SubtitleDecisionResult } from "./decision-engine.ts";
 
 export type RemediationMode = "dry-run" | "manual-confirm" | "full-auto";
@@ -46,7 +45,6 @@ export interface RemediationExecutionDependencies {
   deleteCloudFile?: (cloudFileId: string) => Promise<boolean>;
   unsubscribeCurrentGroup?: (subscriptionId: number) => Promise<boolean>;
   enqueueFallbackGroup?: (subscriptionId: number, fallbackCandidateId: number) => Promise<boolean>;
-  emitNotificationEvent?: (event: Omit<NotificationEvent, "id" | "createdAt">) => NotificationEvent;
   completedActions?: RemediationActionRecord["name"][];
 }
 
@@ -119,7 +117,6 @@ export async function runRemediationWorkflow(
   dependencies: RemediationExecutionDependencies = {},
 ): Promise<RemediationWorkflowResult> {
   const actions = buildPlan(policy);
-  const emit = dependencies.emitNotificationEvent ?? emitNotification;
   const now = dependencies.now ?? (() => new Date());
   const completedActionSet = new Set(dependencies.completedActions ?? []);
 
@@ -131,20 +128,8 @@ export async function runRemediationWorkflow(
     };
   }
 
-  emit({
-    type: "subtitle_validation_fail",
-    level: "warn",
-    message: "Subtitle validation failed and remediation is about to run",
-    context: {
-      confidence: decision.confidence,
-      reasons: decision.reasons,
-      mode: policy.mode,
-    },
-  });
-
   if ((context.fallbackAttemptCount ?? 0) >= policy.maxFallbackAttempts) {
     const reason = "fallback limit reached";
-    emit({ type: "subtitle_remediation_completed", level: "warn", message: reason, context: { status: "exhausted" } });
     return {
       status: "aborted",
       actions,
@@ -154,7 +139,6 @@ export async function runRemediationWorkflow(
 
   if (isCooldownActive(context, now(), policy.fallbackCooldownMinutes)) {
     const reason = "fallback cooldown active";
-    emit({ type: "subtitle_remediation_completed", level: "info", message: reason, context: { status: "cooldown" } });
     return {
       status: "aborted",
       actions,
@@ -165,7 +149,6 @@ export async function runRemediationWorkflow(
   const fallbackSelection = resolveFallbackCandidate(context);
   if (!fallbackSelection.candidateId) {
     const reason = fallbackSelection.blockedReason ?? "no fallback candidate available";
-    emit({ type: "subtitle_remediation_completed", level: "warn", message: reason, context: { status: "exhausted" } });
     return {
       status: "aborted",
       actions,
@@ -183,7 +166,16 @@ export async function runRemediationWorkflow(
   }
 
   if (policy.mode === "manual-confirm") {
-    const approved = dependencies.manualApproval ? await dependencies.manualApproval() : false;
+    if (!dependencies.manualApproval) {
+      return {
+        status: "pending-review",
+        actions,
+        reason: "manual remediation approval required",
+        nextFallbackCandidateId: fallbackSelection.candidateId,
+      };
+    }
+
+    const approved = await dependencies.manualApproval();
     if (!approved) {
       return {
         status: "aborted",
@@ -221,7 +213,6 @@ export async function runRemediationWorkflow(
       if (!context.subscriptionId || !dependencies.unsubscribeCurrentGroup) {
         action.status = "failed";
         action.reason = "subscription id or unsubscribe handler missing";
-        emit({ type: "subtitle_remediation_completed", level: "error", message: "remediation failed", context: { failedAction: action.name } });
         return {
           status: "failed",
           actions,
@@ -234,7 +225,6 @@ export async function runRemediationWorkflow(
       if (!context.subscriptionId || !dependencies.enqueueFallbackGroup) {
         action.status = "failed";
         action.reason = "fallback enqueue dependencies missing";
-        emit({ type: "subtitle_remediation_completed", level: "error", message: "remediation failed", context: { failedAction: action.name } });
         return {
           status: "failed",
           actions,
@@ -250,7 +240,6 @@ export async function runRemediationWorkflow(
 
     if (!ok) {
       action.status = "failed";
-      emit({ type: "subtitle_remediation_completed", level: "error", message: "remediation failed", context: { failedAction: action.name } });
       return {
         status: "failed",
         actions,
@@ -262,7 +251,6 @@ export async function runRemediationWorkflow(
     action.status = "executed";
   }
 
-  emit({ type: "subtitle_remediation_completed", level: "info", message: "remediation actions completed", context: { status: "action-complete" } });
   return {
     status: "action-complete",
     actions,

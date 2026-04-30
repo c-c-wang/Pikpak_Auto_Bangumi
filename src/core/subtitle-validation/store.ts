@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { and, desc, eq, gte, inArray } from "drizzle-orm";
 import { getDb } from "../db/connection.ts";
 import {
   subtitleDecisionRecords,
@@ -99,6 +99,7 @@ export function listSubtitleDecisionHistory(): Array<{
   const rows = db
     .select()
     .from(subtitleDecisionRecords)
+    .orderBy(desc(subtitleDecisionRecords.createdAt))
     .all();
 
   return rows.map((decision) => {
@@ -123,10 +124,13 @@ export function listRemediationAuditTrail(): Array<{
   mode: RemediationMode;
   status: RemediationWorkflowStatus;
   reason: string;
+  createdAt: string;
+  updatedAt: string;
+  actor: "system" | "operator";
   actions: RemediationActionRecord[];
 }> {
   const db = getDb();
-  const attempts = db.select().from(subtitleRemediationAttempts).all();
+  const attempts = db.select().from(subtitleRemediationAttempts).orderBy(desc(subtitleRemediationAttempts.createdAt)).all();
   return attempts.map((attempt) => {
     const actions = db.select().from(subtitleRemediationActionLogs).where(eq(subtitleRemediationActionLogs.attemptId, attempt.id)).all();
     return {
@@ -135,11 +139,138 @@ export function listRemediationAuditTrail(): Array<{
       mode: attempt.mode,
       status: attempt.status,
       reason: attempt.reason,
+      createdAt: attempt.createdAt,
+      updatedAt: attempt.updatedAt,
+      actor: attempt.reason.startsWith("manual") ? "operator" : "system",
       actions: actions.map((action) => ({
         name: action.actionName as RemediationActionRecord["name"],
         status: action.status,
         reason: action.reason ?? undefined,
       })),
+    };
+  });
+}
+
+export function applyManualIntervention(
+  attemptId: number,
+  action: "approve" | "reject",
+): {
+  attemptId: number;
+  status: RemediationWorkflowStatus;
+  reason: string;
+} {
+  const db = getDb();
+  const now = new Date().toISOString();
+  const status: RemediationWorkflowStatus = action === "approve" ? "pending-review" : "aborted";
+  const reason = action === "approve"
+    ? "manual remediation approved, waiting next pipeline run"
+    : "manual remediation rejected";
+
+  db
+    .update(subtitleRemediationAttempts)
+    .set({
+      status,
+      reason,
+      updatedAt: now,
+    })
+    .where(eq(subtitleRemediationAttempts.id, attemptId))
+    .run();
+
+  return {
+    attemptId,
+    status,
+    reason,
+  };
+}
+
+export function getRolloutMonitoringSnapshot(windowHours: number): {
+  windowHours: number;
+  from: string;
+  to: string;
+  decisions: {
+    pass: number;
+    fail: number;
+    uncertain: number;
+  };
+  attempts: {
+    pendingReview: number;
+    completed: number;
+    failed: number;
+    aborted: number;
+  };
+  manualRejectedInWindow: number;
+  falsePositiveRate: number;
+} {
+  const db = getDb();
+  const to = new Date();
+  const from = new Date(to.getTime() - windowHours * 3600_000);
+  const fromIso = from.toISOString();
+
+  const decisions = db
+    .select()
+    .from(subtitleDecisionRecords)
+    .where(gte(subtitleDecisionRecords.createdAt, fromIso))
+    .all();
+
+  const decisionCounts = {
+    pass: decisions.filter((d) => d.decisionState === "pass").length,
+    fail: decisions.filter((d) => d.decisionState === "fail").length,
+    uncertain: decisions.filter((d) => d.decisionState === "uncertain").length,
+  };
+
+  const attempts = db
+    .select()
+    .from(subtitleRemediationAttempts)
+    .where(gte(subtitleRemediationAttempts.createdAt, fromIso))
+    .all();
+
+  const attemptsByStatus = {
+    pendingReview: attempts.filter((a) => a.status === "pending-review").length,
+    completed: attempts.filter((a) => a.status === "action-complete").length,
+    failed: attempts.filter((a) => a.status === "failed").length,
+    aborted: attempts.filter((a) => a.status === "aborted").length,
+  };
+
+  const manualRejectedInWindow = attempts.filter((a) => a.reason.includes("manual remediation rejected")).length;
+  const falsePositiveRate = decisionCounts.fail === 0
+    ? 0
+    : Number((manualRejectedInWindow / decisionCounts.fail).toFixed(4));
+
+  return {
+    windowHours,
+    from: fromIso,
+    to: to.toISOString(),
+    decisions: decisionCounts,
+    attempts: attemptsByStatus,
+    manualRejectedInWindow,
+    falsePositiveRate,
+  };
+}
+
+export function listSubtitleDecisionHistoryByIds(decisionRecordIds: number[]): ReturnType<typeof listSubtitleDecisionHistory> {
+  if (decisionRecordIds.length === 0) {
+    return [];
+  }
+
+  const db = getDb();
+  const rows = db
+    .select()
+    .from(subtitleDecisionRecords)
+    .where(inArray(subtitleDecisionRecords.id, decisionRecordIds))
+    .all();
+
+  return rows.map((decision) => {
+    const probe = db.select().from(subtitleProbeResults).where(eq(subtitleProbeResults.id, decision.probeResultId)).get();
+    return {
+      decisionRecordId: decision.id,
+      probeResultId: decision.probeResultId,
+      filePath: probe?.filePath ?? "",
+      sourceTool: probe?.sourceTool ?? "ffprobe",
+      state: decision.decisionState,
+      confidence: fromBasisPoints(decision.confidence),
+      reasons: JSON.parse(decision.reasonsJson) as string[],
+      evidence: JSON.parse(probe?.evidenceJson ?? "[]") as SubtitleEvidence[],
+      createdAt: decision.createdAt,
     };
   });
 }

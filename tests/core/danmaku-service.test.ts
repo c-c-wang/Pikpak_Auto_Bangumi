@@ -32,6 +32,10 @@ function initTestDb() {
     danmaku_status TEXT NOT NULL DEFAULT 'pending',
     danmaku_uploaded_at TEXT,
     danmaku_checked_at TEXT,
+    danmaku_failure_count INTEGER NOT NULL DEFAULT 0,
+    danmaku_next_retry_at TEXT,
+    danmaku_last_error TEXT,
+    danmaku_episode_id INTEGER,
     xml_file_name TEXT,
     xml_file_id TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -386,5 +390,83 @@ describe("downloadDanmaku", () => {
     expect(backfilled).toBe(1);
     expect(pikpak.deleteFile).toHaveBeenCalledWith('xml_stale_02');
     expect(pikpak.uploadSmallFile).toHaveBeenCalledWith('folder1', '黑猫与魔女的教室 S01E02.xml', expect.any(String));
+  });
+
+  test("skips repeated no-result searches while retry cooldown is active", async () => {
+    const db = getDb(":memory:");
+    db.run(sql`INSERT INTO pikpak_tasks (
+      rss_item_id, magnet_url, pikpak_task_id, pikpak_file_id,
+      cloud_path, status, original_name, renamed_name, error_message,
+      created_at, updated_at
+    ) VALUES (
+      NULL, 'magnet:?xt=urn:btih:notfound01', 'task_notfound_01', 'file_notfound_01',
+      'folder1', 'renamed', '[Test] Missing Anime - 01 [1080p].mkv', 'Missing Anime S01E01.mkv', NULL,
+      datetime('now'), datetime('now')
+    )`);
+
+    const pikpak = createMockPikPakClient();
+    const ddp = createMockDdpClient({
+      searchEpisodes: mock(() => Promise.resolve([])) as any,
+    } as any);
+
+    const danmakuModule = await import("../../src/core/danmaku/service.ts") as Record<string, any>;
+    const backfillDanmakuForRenamedTasks = danmakuModule.backfillDanmakuForRenamedTasks;
+
+    expect(typeof backfillDanmakuForRenamedTasks).toBe("function");
+    if (typeof backfillDanmakuForRenamedTasks !== "function") return;
+
+    const firstPass = await backfillDanmakuForRenamedTasks(pikpak, ddp);
+    const secondPass = await backfillDanmakuForRenamedTasks(pikpak, ddp);
+
+    expect(firstPass).toBe(0);
+    expect(secondPass).toBe(0);
+    expect(ddp.searchEpisodes).toHaveBeenCalledTimes(1);
+  });
+
+  test("reuses stored episode id after comment failure without re-running search", async () => {
+    const db = getDb(":memory:");
+    db.run(sql`INSERT INTO pikpak_tasks (
+      rss_item_id, magnet_url, pikpak_task_id, pikpak_file_id,
+      cloud_path, status, original_name, renamed_name, error_message,
+      created_at, updated_at
+    ) VALUES (
+      NULL, 'magnet:?xt=urn:btih:commentretry01', 'task_comment_retry_01', 'file_comment_retry_01',
+      'folder1', 'renamed', '[Test] Retry Anime - 03 [1080p].mkv', 'Retry Anime S01E03.mkv', NULL,
+      datetime('now'), datetime('now')
+    )`);
+    db.run(sql`INSERT INTO episode_delivery_state (
+      normalized_title, season_number, episode_number, cloud_path,
+      video_status, video_file_name, video_file_id, video_verified_at,
+      danmaku_status, danmaku_checked_at, danmaku_failure_count,
+      danmaku_next_retry_at, danmaku_last_error, danmaku_episode_id,
+      created_at, updated_at
+    ) VALUES (
+      'retryanime', 1, 3, 'folder1',
+      'delivered', 'Retry Anime S01E03.mkv', 'file_comment_retry_01', datetime('now'),
+      'comment_error', datetime('now', '-2 hour'), 1,
+      datetime('now', '-1 minute'), 'Comment download failed: temporary outage', 31003,
+      datetime('now', '-2 hour'), datetime('now', '-2 hour')
+    )`);
+
+    const pikpak = createMockPikPakClient();
+    const ddp = createMockDdpClient({
+      searchEpisodes: mock(() => Promise.reject(new Error("search should not run"))) as any,
+      getComments: mock(() => Promise.resolve([
+        { cid: 1, p: "10.0,1,16777215,user1", m: "Recovered" },
+      ])) as any,
+    } as any);
+
+    const danmakuModule = await import("../../src/core/danmaku/service.ts") as Record<string, any>;
+    const backfillDanmakuForRenamedTasks = danmakuModule.backfillDanmakuForRenamedTasks;
+
+    expect(typeof backfillDanmakuForRenamedTasks).toBe("function");
+    if (typeof backfillDanmakuForRenamedTasks !== "function") return;
+
+    const backfilled = await backfillDanmakuForRenamedTasks(pikpak, ddp);
+
+    expect(backfilled).toBe(1);
+    expect(ddp.searchEpisodes).not.toHaveBeenCalled();
+    expect(ddp.getComments).toHaveBeenCalledWith(31003);
+    expect(pikpak.uploadSmallFile).toHaveBeenCalledWith("folder1", "Retry Anime S01E03.xml", expect.any(String));
   });
 });

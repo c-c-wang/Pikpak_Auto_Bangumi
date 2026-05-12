@@ -64,12 +64,12 @@ describe("Fallback chain tracking", () => {
   test("records new fallback chain with candidates", () => {
     const db = getDb();
     // Create decision record
-    db.run(sql`INSERT INTO subtitle_decision_records 
-      (probe_result_id, decision_state, reasons_json, created_at) 
+    db.run(sql`INSERT INTO subtitle_decision_records
+      (probe_result_id, decision_state, reasons_json, created_at)
       VALUES (1, 'fail', '[]', datetime('now'))`);
     // Create source
-    db.run(sql`INSERT INTO rss_sources 
-      (name, url, enabled, created_at, updated_at) 
+    db.run(sql`INSERT INTO rss_sources
+      (name, url, enabled, created_at, updated_at)
       VALUES ('test', 'http://test.com', 1, datetime('now'), datetime('now'))`);
 
     const chain = recordFallbackChain(1, 1, [2, 3, 4]);
@@ -84,11 +84,11 @@ describe("Fallback chain tracking", () => {
   test("retrieves fallback chain from database", () => {
     const db = getDb();
     // Create source
-    db.run(sql`INSERT INTO rss_sources 
-      (name, url, enabled, created_at, updated_at) 
+    db.run(sql`INSERT INTO rss_sources
+      (name, url, enabled, created_at, updated_at)
       VALUES ('test', 'http://test.com', 1, datetime('now'), datetime('now'))`);
-    db.run(sql`INSERT INTO subtitle_decision_records 
-      (probe_result_id, decision_state, reasons_json, created_at) 
+    db.run(sql`INSERT INTO subtitle_decision_records
+      (probe_result_id, decision_state, reasons_json, created_at)
       VALUES (1, 'fail', '[]', datetime('now'))`);
 
     recordFallbackChain(1, 1, [2, 3]);
@@ -101,11 +101,11 @@ describe("Fallback chain tracking", () => {
   test("records fallback attempt increments count", () => {
     const db = getDb();
     // Create source
-    db.run(sql`INSERT INTO rss_sources 
-      (name, url, enabled, created_at, updated_at) 
+    db.run(sql`INSERT INTO rss_sources
+      (name, url, enabled, created_at, updated_at)
       VALUES ('test', 'http://test.com', 1, datetime('now'), datetime('now'))`);
-    db.run(sql`INSERT INTO subtitle_decision_records 
-      (probe_result_id, decision_state, reasons_json, created_at) 
+    db.run(sql`INSERT INTO subtitle_decision_records
+      (probe_result_id, decision_state, reasons_json, created_at)
       VALUES (1, 'fail', '[]', datetime('now'))`);
 
     recordFallbackChain(1, 1, [2, 3]);
@@ -119,11 +119,11 @@ describe("Fallback chain tracking", () => {
   test("marks chain as exhausted when limit reached", () => {
     const db = getDb();
     // Create source
-    db.run(sql`INSERT INTO rss_sources 
-      (name, url, enabled, created_at, updated_at) 
+    db.run(sql`INSERT INTO rss_sources
+      (name, url, enabled, created_at, updated_at)
       VALUES ('test', 'http://test.com', 1, datetime('now'), datetime('now'))`);
-    db.run(sql`INSERT INTO subtitle_decision_records 
-      (probe_result_id, decision_state, reasons_json, created_at) 
+    db.run(sql`INSERT INTO subtitle_decision_records
+      (probe_result_id, decision_state, reasons_json, created_at)
       VALUES (1, 'fail', '[]', datetime('now'))`);
 
     recordFallbackChain(1, 1, [2, 3]);
@@ -135,18 +135,18 @@ describe("Fallback chain tracking", () => {
   test("tracks last attempted timestamp for cooldown", () => {
     const db = getDb();
     // Create source
-    db.run(sql`INSERT INTO rss_sources 
-      (name, url, enabled, created_at, updated_at) 
+    db.run(sql`INSERT INTO rss_sources
+      (name, url, enabled, created_at, updated_at)
       VALUES ('test', 'http://test.com', 1, datetime('now'), datetime('now'))`);
-    db.run(sql`INSERT INTO subtitle_decision_records 
-      (probe_result_id, decision_state, reasons_json, created_at) 
+    db.run(sql`INSERT INTO subtitle_decision_records
+      (probe_result_id, decision_state, reasons_json, created_at)
       VALUES (1, 'fail', '[]', datetime('now'))`);
 
     recordFallbackChain(1, 1, [2]);
     const before = new Date();
     recordFallbackAttempt(1, 1, false);
     const after = new Date();
-    
+
     const retrieved = getFallbackChain(1);
     const attemptTime = new Date(retrieved!.lastAttemptedAt!).getTime();
 

@@ -89,6 +89,10 @@ function initTestDb() {
     danmaku_status TEXT NOT NULL DEFAULT 'pending',
     danmaku_uploaded_at TEXT,
     danmaku_checked_at TEXT,
+    danmaku_failure_count INTEGER NOT NULL DEFAULT 0,
+    danmaku_next_retry_at TEXT,
+    danmaku_last_error TEXT,
+    danmaku_episode_id INTEGER,
     xml_file_name TEXT,
     xml_file_id TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -121,7 +125,7 @@ function createMockPikPakClient(filesByParent: Record<string, Array<{ id: string
   } as any;
 }
 
-function createMockDdpClient() {
+function createMockDdpClient(overrides?: Record<string, unknown>) {
   return {
     isConfigured: () => true,
     searchEpisodes: mock(() => Promise.resolve([
@@ -141,6 +145,7 @@ function createMockDdpClient() {
         m: "Recovered comment",
       },
     ])),
+    ...overrides,
   } as any;
 }
 
@@ -285,5 +290,86 @@ describe("Replay recovery verification", () => {
     expect(pikpak.deleteFile).toHaveBeenCalledWith("xml_existing_01");
     expect(ddp.searchEpisodes).toHaveBeenCalledTimes(1);
     expect(pikpak.uploadSmallFile).toHaveBeenCalledWith("root-folder", "Recovery Anime S01E01.xml", expect.any(String));
+  });
+
+  test("cooldown-active danmaku failures are skipped on repeated backfill scans", async () => {
+    const db = getDb(":memory:");
+    db.run(sql`INSERT INTO pikpak_tasks (
+      rss_item_id, magnet_url, pikpak_task_id, pikpak_file_id,
+      cloud_path, status, original_name, renamed_name, error_message,
+      created_at, updated_at
+    ) VALUES (
+      NULL, 'magnet:?xt=urn:btih:cooldown-recovery-01', 'task_cooldown_01', 'file_cooldown_01',
+      'root-folder', 'renamed', '[SubGroup] Missing Anime - 01 [1080p].mkv', 'Missing Anime S01E01.mkv', NULL,
+      datetime('now'), datetime('now')
+    )`);
+
+    const pikpak = createMockPikPakClient();
+    const ddp = createMockDdpClient({
+      searchEpisodes: mock(() => Promise.resolve([])),
+    });
+
+    const firstPass = await backfillDanmakuForRenamedTasks(pikpak, ddp);
+    const secondPass = await backfillDanmakuForRenamedTasks(pikpak, ddp);
+
+    expect(firstPass).toBe(0);
+    expect(secondPass).toBe(0);
+    expect(ddp.searchEpisodes).toHaveBeenCalledTimes(1);
+  });
+
+  test("later backfill retries reuse stored episode id after partial failure", async () => {
+    const db = getDb(":memory:");
+    db.run(sql`INSERT INTO pikpak_tasks (
+      rss_item_id, magnet_url, pikpak_task_id, pikpak_file_id,
+      cloud_path, status, original_name, renamed_name, error_message,
+      created_at, updated_at
+    ) VALUES (
+      NULL, 'magnet:?xt=urn:btih:episode-reuse-02', 'task_episode_reuse_02', 'file_episode_reuse_02',
+      'root-folder', 'renamed', '[SubGroup] Recovery Anime - 02 [1080p].mkv', 'Recovery Anime S01E02.mkv', NULL,
+      datetime('now'), datetime('now')
+    )`);
+
+    let commentAttempts = 0;
+    const pikpak = createMockPikPakClient();
+    const ddp = createMockDdpClient({
+      searchEpisodes: mock(() => Promise.resolve([
+        {
+          episodeId: 2001002,
+          animeId: 2001,
+          animeTitle: "Recovery Anime",
+          episodeTitle: "Episode 2",
+          type: "tvseries",
+          typeDescription: "TV",
+          shift: 0,
+        },
+      ])),
+      getComments: mock(() => {
+        commentAttempts += 1;
+        if (commentAttempts === 1) {
+          return Promise.reject(new Error("temporary outage"));
+        }
+        return Promise.resolve([
+          {
+            p: "1.2,1,25,16777215,1710000000,0,hash,2",
+            m: "Recovered on retry",
+          },
+        ]);
+      }),
+    });
+
+    const firstPass = await backfillDanmakuForRenamedTasks(pikpak, ddp);
+    expect(firstPass).toBe(0);
+    expect(ddp.searchEpisodes).toHaveBeenCalledTimes(1);
+
+    db.run(sql`UPDATE episode_delivery_state
+      SET danmaku_next_retry_at = datetime('now', '-1 minute')
+      WHERE normalized_title = 'recoveryanime' AND episode_number = 2`);
+
+    const secondPass = await backfillDanmakuForRenamedTasks(pikpak, ddp);
+
+    expect(secondPass).toBe(1);
+    expect(ddp.searchEpisodes).toHaveBeenCalledTimes(1);
+    expect(ddp.getComments).toHaveBeenCalledTimes(2);
+    expect(pikpak.uploadSmallFile).toHaveBeenCalledWith("root-folder", "Recovery Anime S01E02.xml", expect.any(String));
   });
 });

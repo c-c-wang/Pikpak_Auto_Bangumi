@@ -71,6 +71,13 @@
       "when": 1777446300000,
       "tag": "0009_jimaku_subtitle_lifecycle",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1778563200000,
+      "tag": "0010_danmaku_failure_backoff",
+      "breakpoints": true
     }
   ]
 }

@@ -77,13 +77,13 @@ describe("Remediation integration", () => {
     const db = getDb();
 
     // Setup: Create decision record (failed)
-    db.run(sql`INSERT INTO subtitle_decision_records 
-      (probe_result_id, decision_state, reasons_json, created_at) 
+    db.run(sql`INSERT INTO subtitle_decision_records
+      (probe_result_id, decision_state, reasons_json, created_at)
       VALUES (1, 'fail', '["missing_subtitles"]', datetime('now'))`);
 
     // Setup: Create source
-    db.run(sql`INSERT INTO rss_sources 
-      (id, name, url, enabled, created_at, updated_at) 
+    db.run(sql`INSERT INTO rss_sources
+      (id, name, url, enabled, created_at, updated_at)
       VALUES (1, 'test', 'http://test.com', 1, datetime('now'), datetime('now'))`);
 
     // Execute: Create fallback chain
@@ -102,16 +102,16 @@ describe("Remediation integration", () => {
     const db = getDb();
 
     // Setup: Create decision and source
-    db.run(sql`INSERT INTO subtitle_decision_records 
-      (probe_result_id, decision_state, reasons_json, created_at) 
+    db.run(sql`INSERT INTO subtitle_decision_records
+      (probe_result_id, decision_state, reasons_json, created_at)
       VALUES (1, 'fail', '["missing"]', datetime('now'))`);
-    db.run(sql`INSERT INTO rss_sources 
-      (id, name, url, enabled, created_at, updated_at) 
+    db.run(sql`INSERT INTO rss_sources
+      (id, name, url, enabled, created_at, updated_at)
       VALUES (1, 'test', 'http://test.com', 1, datetime('now'), datetime('now'))`);
 
     // Execute: Create chain and mark exhausted
     const chain = recordFallbackChain(1, 1, [2]);
-    
+
     // Simulate 3 attempts
     recordFallbackAttempt(chain.id, 1, false);
     recordFallbackAttempt(chain.id, 2, false);
@@ -130,11 +130,11 @@ describe("Remediation integration", () => {
     const db = getDb();
 
     // Setup
-    db.run(sql`INSERT INTO subtitle_decision_records 
-      (probe_result_id, decision_state, reasons_json, created_at) 
+    db.run(sql`INSERT INTO subtitle_decision_records
+      (probe_result_id, decision_state, reasons_json, created_at)
       VALUES (1, 'fail', '[]', datetime('now'))`);
-    db.run(sql`INSERT INTO rss_sources 
-      (id, name, url, enabled, created_at, updated_at) 
+    db.run(sql`INSERT INTO rss_sources
+      (id, name, url, enabled, created_at, updated_at)
       VALUES (1, 'test', 'http://test.com', 1, datetime('now'), datetime('now'))`);
 
     // Execute: Create chain and record attempt
@@ -154,7 +154,7 @@ describe("Remediation integration", () => {
     // Verify: Second attempt recorded
     expect(after2nd!.attemptCount).toBe(2);
     const timestamp2 = new Date(after2nd!.lastAttemptedAt!).getTime();
-    
+
     // Timestamps should be different
     expect(timestamp2).toBeGreaterThan(timestamp1);
   });
@@ -163,16 +163,16 @@ describe("Remediation integration", () => {
     const db = getDb();
 
     // Setup: Create multiple decision records
-    db.run(sql`INSERT INTO subtitle_decision_records 
-      (id, probe_result_id, decision_state, reasons_json, created_at) 
+    db.run(sql`INSERT INTO subtitle_decision_records
+      (id, probe_result_id, decision_state, reasons_json, created_at)
       VALUES (1, 1, 'fail', '[]', datetime('now'))`);
-    db.run(sql`INSERT INTO subtitle_decision_records 
-      (id, probe_result_id, decision_state, reasons_json, created_at) 
+    db.run(sql`INSERT INTO subtitle_decision_records
+      (id, probe_result_id, decision_state, reasons_json, created_at)
       VALUES (2, 2, 'fail', '[]', datetime('now'))`);
 
     // Setup: Create source
-    db.run(sql`INSERT INTO rss_sources 
-      (id, name, url, enabled, created_at, updated_at) 
+    db.run(sql`INSERT INTO rss_sources
+      (id, name, url, enabled, created_at, updated_at)
       VALUES (1, 'test', 'http://test.com', 1, datetime('now'), datetime('now'))`);
 
     // Execute: Create separate chains for each decision
@@ -195,11 +195,11 @@ describe("Remediation integration", () => {
     const db = getDb();
 
     // Setup
-    db.run(sql`INSERT INTO subtitle_decision_records 
-      (id, probe_result_id, decision_state, reasons_json, created_at) 
+    db.run(sql`INSERT INTO subtitle_decision_records
+      (id, probe_result_id, decision_state, reasons_json, created_at)
       VALUES (1, 1, 'fail', '[]', datetime('now'))`);
-    db.run(sql`INSERT INTO rss_sources 
-      (id, name, url, enabled, created_at, updated_at) 
+    db.run(sql`INSERT INTO rss_sources
+      (id, name, url, enabled, created_at, updated_at)
       VALUES (1, 'test', 'http://test.com', 1, datetime('now'), datetime('now'))`);
 
     // Execute: Create first chain

@@ -7,10 +7,12 @@ import { DandanplayClient, DandanplayError } from "./client.ts";
 import { generateDanmakuXml } from "./xml-generator.ts";
 import { rawParser } from "../parser/raw-parser.ts";
 import { buildEpisodeDeliveryKey, buildEpisodeIdentity, findNamedFile, isTimestampStale, normalizeEpisodeTitle } from "../episode-state/matching.ts";
-import { getEpisodeDeliveryState, markDanmakuError, markDanmakuFresh, markDanmakuMissing, markEpisodeDelivered, touchDanmakuCheck } from "../episode-state/store.ts";
+import { getEpisodeDeliveryState, markDanmakuFresh, markDanmakuMissing, markDanmakuRetryableFailure, markEpisodeDelivered, recordDanmakuEpisodeMatch, touchDanmakuCheck } from "../episode-state/store.ts";
+import type { EpisodeDeliveryRecord, RetryableEpisodeDanmakuStatus } from "../episode-state/store.ts";
 import type { PikPakClient } from "../pikpak/client.ts";
 
 const logger = createLogger("danmaku-service");
+const DANMAKU_RETRY_BACKOFF_MS = [60 * 60 * 1000, 12 * 60 * 60 * 1000, 24 * 60 * 60 * 1000] as const;
 
 export interface DanmakuDownloadRequest {
   animeTitle: string;
@@ -21,6 +23,7 @@ export interface DanmakuDownloadRequest {
   seasonNumber?: number;
   normalizedTitle?: string;
   forceRefresh?: boolean;
+  resolvedEpisodeId?: number;
 }
 
 export interface DanmakuDownloadResult {
@@ -29,6 +32,45 @@ export interface DanmakuDownloadResult {
   xmlFileId?: string;
   skipped?: boolean;
   error?: string;
+}
+
+function isRetryableDanmakuStatus(status: string | null | undefined): status is RetryableEpisodeDanmakuStatus {
+  return status === "error" || status === "not_found" || status === "search_error" || status === "comment_error" || status === "upload_error";
+}
+
+function getNextRetryAt(failureCount: number): string {
+  const backoffIndex = Math.min(Math.max(failureCount, 1), DANMAKU_RETRY_BACKOFF_MS.length) - 1;
+  return new Date(Date.now() + DANMAKU_RETRY_BACKOFF_MS[backoffIndex]).toISOString();
+}
+
+function hasActiveRetryCooldown(state: EpisodeDeliveryRecord): boolean {
+  if (!isRetryableDanmakuStatus(state.danmakuStatus) || !state.danmakuNextRetryAt) {
+    return false;
+  }
+
+  const nextRetryAt = Date.parse(state.danmakuNextRetryAt);
+  return Number.isFinite(nextRetryAt) && nextRetryAt > Date.now();
+}
+
+function recordRetryableFailure(
+  deliveryKey: ReturnType<typeof buildEpisodeDeliveryStateKey>,
+  deliveryState: EpisodeDeliveryRecord | null,
+  status: RetryableEpisodeDanmakuStatus,
+  error: string,
+  episodeId?: number | null
+): EpisodeDeliveryRecord | null {
+  if (!deliveryKey) {
+    return null;
+  }
+
+  const failureCount = (deliveryState?.danmakuFailureCount ?? 0) + 1;
+  const nextRetryAt = getNextRetryAt(failureCount);
+  return markDanmakuRetryableFailure(deliveryKey, status, {
+    failureCount,
+    nextRetryAt,
+    lastError: error,
+    episodeId,
+  });
 }
 
 /** Check if danmaku for this episodeId was already downloaded */
@@ -156,6 +198,7 @@ export async function downloadDanmaku(
   }
 
   const deliveryKey = buildEpisodeDeliveryStateKey(request);
+  let deliveryState = deliveryKey ? getEpisodeDeliveryState(deliveryKey) : null;
 
   if (!request.forceRefresh && request.pikpakFileId && isCachedByPikPakFileId(request.pikpakFileId)) {
     logger.debug("Danmaku already cached for PikPak file", { pikpakFileId: request.pikpakFileId });
@@ -168,45 +211,65 @@ export async function downloadDanmaku(
   const { animeTitle, episode, parentFolderId, videoFileName } = request;
   logger.info("Starting danmaku download", { animeTitle, episode, videoFileName });
 
-  // 1. Search for matching episode
-  let episodes;
-  try {
-    episodes = await client.searchEpisodes(animeTitle, episode);
-  } catch (e) {
-    const msg = e instanceof DandanplayError ? e.message : String(e);
-    logger.warn("Episode search failed", { animeTitle, episode, error: msg });
-    return { success: false, error: `Search failed: ${msg}` };
+  let matchedEpisodeId = request.resolvedEpisodeId ?? deliveryState?.danmakuEpisodeId ?? undefined;
+  let matchedAnimeTitle = animeTitle;
+  let matchedEpisodeTitle: string | null = null;
+
+  if (matchedEpisodeId && matchedEpisodeId > 0) {
+    logger.debug("Reusing stored DanDanPlay episode id", { animeTitle, episode, episodeId: matchedEpisodeId });
+  } else {
+    let episodes;
+    try {
+      episodes = await client.searchEpisodes(animeTitle, episode);
+    } catch (e) {
+      const msg = e instanceof DandanplayError ? e.message : String(e);
+      logger.warn("Episode search failed", { animeTitle, episode, error: msg });
+      deliveryState = recordRetryableFailure(deliveryKey, deliveryState, "search_error", `Search failed: ${msg}`);
+      return { success: false, error: `Search failed: ${msg}` };
+    }
+
+    if (episodes.length === 0) {
+      logger.warn("No matching episodes found", { animeTitle, episode });
+      deliveryState = recordRetryableFailure(deliveryKey, deliveryState, "not_found", "No matching episodes");
+      return { success: false, error: "No matching episodes" };
+    }
+
+    const matched = episodes[0];
+    matchedEpisodeId = matched.episodeId;
+    matchedAnimeTitle = matched.animeTitle;
+    matchedEpisodeTitle = matched.episodeTitle;
+    logger.info("Episode matched", { episodeId: matched.episodeId, episodeTitle: matched.episodeTitle });
+    if (deliveryKey) {
+      deliveryState = recordDanmakuEpisodeMatch(deliveryKey, { episodeId: matched.episodeId });
+    }
   }
 
-  if (episodes.length === 0) {
-    logger.warn("No matching episodes found", { animeTitle, episode });
-    return { success: false, error: "No matching episodes" };
+  if (!matchedEpisodeId || matchedEpisodeId <= 0) {
+    return { success: false, error: "No matching episode id" };
   }
-
-  const matched = episodes[0];
-  logger.info("Episode matched", { episodeId: matched.episodeId, episodeTitle: matched.episodeTitle });
 
   // 2. Check cache
-  if (!request.forceRefresh && isCached(matched.episodeId)) {
-    logger.debug("Danmaku already cached", { episodeId: matched.episodeId });
+  if (!request.forceRefresh && isCached(matchedEpisodeId)) {
+    logger.debug("Danmaku already cached", { episodeId: matchedEpisodeId });
     if (deliveryKey) {
       touchDanmakuCheck(deliveryKey);
     }
-    return { success: true, episodeId: matched.episodeId, skipped: true };
+    return { success: true, episodeId: matchedEpisodeId, skipped: true };
   }
 
   // 3. Download comments
   let comments;
   try {
-    comments = await client.getComments(matched.episodeId);
+    comments = await client.getComments(matchedEpisodeId);
   } catch (e) {
     const msg = e instanceof DandanplayError ? e.message : String(e);
-    logger.warn("Comment download failed", { episodeId: matched.episodeId, error: msg });
-    return { success: false, episodeId: matched.episodeId, error: `Comment download failed: ${msg}` };
+    logger.warn("Comment download failed", { episodeId: matchedEpisodeId, error: msg });
+    deliveryState = recordRetryableFailure(deliveryKey, deliveryState, "comment_error", `Comment download failed: ${msg}`, matchedEpisodeId);
+    return { success: false, episodeId: matchedEpisodeId, error: `Comment download failed: ${msg}` };
   }
 
   // 4. Generate XML
-  const xml = generateDanmakuXml(matched.episodeId, comments);
+  const xml = generateDanmakuXml(matchedEpisodeId, comments);
 
   // 5. Upload XML to PikPak
   const xmlFileName = videoFileName.replace(/\.[^.]+$/, ".xml");
@@ -217,29 +280,28 @@ export async function downloadDanmaku(
     logger.info("Danmaku XML uploaded", { xmlFileName, xmlFileId });
   } catch (e) {
     logger.warn("XML upload failed", { xmlFileName, error: String(e) });
-    if (deliveryKey) {
-      markDanmakuError(deliveryKey);
-    }
-    return { success: false, episodeId: matched.episodeId, error: `Upload failed: ${String(e)}` };
+    deliveryState = recordRetryableFailure(deliveryKey, deliveryState, "upload_error", `Upload failed: ${String(e)}`, matchedEpisodeId);
+    return { success: false, episodeId: matchedEpisodeId, error: `Upload failed: ${String(e)}` };
   }
 
   // 6. Cache the result
-  upsertCacheRecord(matched.episodeId, matched.animeTitle, matched.episodeTitle, request.pikpakFileId ?? null, xmlFileId);
+  upsertCacheRecord(matchedEpisodeId, matchedAnimeTitle, matchedEpisodeTitle, request.pikpakFileId ?? null, xmlFileId);
   if (deliveryKey) {
     markDanmakuFresh(deliveryKey, {
       xmlFileName,
       xmlFileId,
+      episodeId: matchedEpisodeId,
     });
   }
 
   logger.info("Danmaku download complete", {
-    episodeId: matched.episodeId,
-    animeTitle: matched.animeTitle,
+    episodeId: matchedEpisodeId,
+    animeTitle: matchedAnimeTitle,
     comments: comments.length,
     xmlFileId,
   });
 
-  return { success: true, episodeId: matched.episodeId, xmlFileId: xmlFileId ?? undefined };
+  return { success: true, episodeId: matchedEpisodeId, xmlFileId: xmlFileId ?? undefined };
 }
 
 export async function backfillDanmakuForRenamedTasks(
@@ -320,7 +382,7 @@ export async function backfillDanmakuForRenamedTasks(
     if (!deliveryState.danmakuUploadedAt && existingXml) {
       const existingXmlTimestamp = existingXml.modified_time || existingXml.created_time || null;
       if (!isTimestampStale(existingXmlTimestamp, refreshIntervalDays)) {
-        markDanmakuFresh(deliveryKey, {
+        deliveryState = markDanmakuFresh(deliveryKey, {
           xmlFileName,
           xmlFileId: existingXml.id,
           uploadedAt: existingXmlTimestamp,
@@ -330,7 +392,19 @@ export async function backfillDanmakuForRenamedTasks(
     }
 
     if (deliveryState.danmakuStatus === "fresh" && !existingXml) {
-      markDanmakuMissing(deliveryKey, { xmlFileName });
+      deliveryState = markDanmakuMissing(deliveryKey, { xmlFileName });
+    }
+
+    if (hasActiveRetryCooldown(deliveryState)) {
+      logger.debug("Skipping danmaku backfill due to active retry cooldown", {
+        taskId: task.id,
+        cloudPath: task.cloudPath,
+        danmakuStatus: deliveryState.danmakuStatus,
+        danmakuFailureCount: deliveryState.danmakuFailureCount,
+        danmakuNextRetryAt: deliveryState.danmakuNextRetryAt,
+        danmakuEpisodeId: deliveryState.danmakuEpisodeId,
+      });
+      continue;
     }
 
     const shouldRefresh =
@@ -357,16 +431,21 @@ export async function backfillDanmakuForRenamedTasks(
         pikpakFileId: task.pikpakFileId ?? undefined,
         seasonNumber: deliveryIdentity.seasonNumber,
         normalizedTitle: deliveryIdentity.normalizedTitle,
+        resolvedEpisodeId: deliveryState.danmakuEpisodeId ?? undefined,
         forceRefresh: !existingXml || shouldRefresh || deliveryState.danmakuStatus !== "fresh",
       }, ddpClient);
 
       if (result.success && !result.skipped) {
         backfilled += 1;
-      } else if (!result.success) {
-        markDanmakuError(deliveryKey);
       }
     } catch (error) {
-      markDanmakuError(deliveryKey);
+      deliveryState = recordRetryableFailure(
+        deliveryKey,
+        deliveryState,
+        "error",
+        `Unexpected backfill error: ${String(error)}`,
+        deliveryState.danmakuEpisodeId ?? null,
+      ) ?? deliveryState;
       logger.warn("Danmaku backfill failed for renamed task", { taskId: task.id, error: String(error) });
     }
   }
